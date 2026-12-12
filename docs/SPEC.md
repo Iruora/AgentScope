@@ -5,6 +5,8 @@
 Status: approved · 2026-10-26 · Research backing this spec:
 [docs/research/harnesses.md](research/harnesses.md)
 
+> The software factory (v1.5 to v2.0) builds on this spec: see [FACTORY.md](FACTORY.md).
+
 ## 1. Goal
 
 A cross-platform desktop app that shows every AI coding agent running on the

@@ -1,0 +1,60 @@
+# The default factory (Careful recipe). Every value shown is the default,
+# so `version: 1` alone means the same thing. See docs/FACTORY.md.
+version: 1
+
+queue:
+  sources:
+    - type: app
+    - type: github
+      label: factory
+  priority_labels: [urgent, critical, high, medium, low]
+  poll_minutes: 2
+
+code_host:
+  type: github
+  base_branch: main
+  branch_prefix: factory/
+  labels: [factory]
+
+loops:
+  max_parallel: 1
+  harness: claude-code
+  max_tries: 3
+  time_limit_minutes: 60
+  budget_usd_per_item: 5
+
+walls:
+  edit: ["**"]
+  deny:
+    - ".env*"
+    - "**/*.pem"
+    - "**/*.key"
+    - "**/id_rsa*"
+    - ".github/workflows/**"
+    - ".gitlab-ci.yml"
+    - ".agentscope/factory.yml"
+  allow_network: true
+
+verify:
+  # Filled in at setup from what the repo uses, for example:
+  commands:
+    - name: tests
+      run: cargo test --workspace
+  acceptance: agent
+
+review:
+  agent:
+    harness: codex
+  human: always
+  send_back_on: critical
+  merge_method: squash
+
+brain:
+  path: .agentscope/brain
+  lessons_per_loop: 5
+  distill:
+    every: week
+    targets: [CLAUDE.md, AGENTS.md]
+
+budget:
+  daily_usd: 20
