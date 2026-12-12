@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Iruora/AgentScope/blob/main/docs/factory/factory.schema.json",
+  "title": "AgentScope factory",
+  "description": "The .agentscope/factory.yml file of a repo. Every field has a default, so `version: 1` alone is a valid Careful factory. Unknown keys are errors. See docs/FACTORY.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": { "const": 1 },
+    "name": { "type": "string", "maxLength": 80, "description": "Shown on the Factory board. Defaults to the repo name." },
+    "queue": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "default": [{ "type": "app" }],
+          "items": { "$ref": "#/$defs/source" }
+        },
+        "priority_labels": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["urgent", "critical", "high", "medium", "low"],
+          "description": "Higher first. Items with none of these come after, oldest first."
+        },
+        "poll_minutes": { "type": "integer", "minimum": 1, "maximum": 60, "default": 2 }
+      }
+    },
+    "code_host": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["github", "gitlab"], "default": "github", "description": "Where pull requests (GitHub) or merge requests (GitLab) are opened." },
+        "url": { "type": "string", "format": "uri", "description": "GitLab only: the instance URL. Defaults to https://gitlab.com." },
+        "base_branch": { "type": "string", "default": "main" },
+        "branch_prefix": { "type": "string", "pattern": "^[A-Za-z0-9._/-]+/$", "default": "factory/" },
+        "labels": { "type": "array", "items": { "type": "string" }, "default": ["factory"] },
+        "draft": { "type": "boolean", "default": false }
+      }
+    },
+    "loops": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_parallel": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1 },
+        "harness": { "$ref": "#/$defs/harness", "default": "claude-code" },
+        "model": { "type": "string", "description": "Passed to the harness. Empty means the harness's own default." },
+        "max_tries": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 },
+        "time_limit_minutes": { "type": "integer", "minimum": 5, "maximum": 330, "default": 60 },
+        "budget_usd_per_item": { "type": "number", "exclusiveMinimum": 0, "maximum": 500, "default": 5 }
+      }
+    },
+    "walls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "edit": { "type": "array", "items": { "type": "string" }, "default": ["**"], "description": "Globs a loop may change." },
+        "deny": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [".env*", "**/*.pem", "**/*.key", "**/id_rsa*", ".github/workflows/**", ".gitlab-ci.yml", ".agentscope/factory.yml"],
+          "description": "Globs a loop may never change, even if `edit` matches. Added to, never replaced by, the built-in secret patterns."
+        },
+        "allow_network": { "type": "boolean", "default": true, "description": "False asks the harness sandbox to block network access during act." },
+        "deny_commands": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Extra command patterns, on top of risky-patterns.json." }
+      }
+    },
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "run"],
+            "properties": {
+              "name": { "type": "string" },
+              "run": { "type": "string", "description": "Run by the system shell in the worktree." },
+              "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 120, "default": 15 }
+            }
+          },
+          "description": "Empty means: detect (cargo test, npm/pnpm test, pytest, go test) at setup and write them here."
+        },
+        "acceptance": { "enum": ["agent", "off"], "default": "agent" }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "harness": { "$ref": "#/$defs/harness", "description": "Defaults to the other harness from loops.harness, when installed." },
+            "model": { "type": "string" },
+            "enabled": { "type": "boolean", "default": true }
+          }
+        },
+        "human": { "enum": ["always"], "default": "always", "description": "v2.0 adds opt-in low-risk rules." },
+        "send_back_on": { "enum": ["critical", "major", "never"], "default": "critical", "description": "The lowest agent finding grade that sends the item back to a loop before a person sees it." },
+        "merge_method": { "enum": ["merge", "squash", "rebase"], "default": "squash" }
+      }
+    },
+    "brain": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "default": ".agentscope/brain" },
+        "lessons_per_loop": { "type": "integer", "minimum": 0, "maximum": 20, "default": 5 },
+        "review_agent_lessons": { "type": "boolean", "default": true, "description": "Show lessons drafted by an agent to the user before they are used." },
+        "distill": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "every": { "enum": ["week", "two-weeks", "month", "never"], "default": "week" },
+            "targets": { "type": "array", "items": { "enum": ["CLAUDE.md", "AGENTS.md"] }, "default": ["CLAUDE.md", "AGENTS.md"] }
+          }
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "daily_usd": { "type": "number", "exclusiveMinimum": 0, "maximum": 5000, "default": 20 }
+      }
+    },
+    "integrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mergeflow": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": false, "description": "Adds Open in Merge Flow links and accepts decisions from Merge Flow. GitLab only." }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "harness": { "enum": ["claude-code", "codex"] },
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "app" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "github" },
+            "label": { "type": "string", "default": "factory" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "site"],
+          "properties": {
+            "type": { "const": "jira" },
+            "site": { "type": "string", "pattern": "^https://[a-z0-9-]+\\.atlassian\\.net/?$", "description": "Jira Cloud only." },
+            "jql": { "type": "string", "default": "labels = factory AND statusCategory != Done" },
+            "acceptance_field": { "type": "string", "description": "Custom field id (customfield_10042) holding acceptance criteria, if the site has one." },
+            "statuses": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Names of the board statuses to move issues to. A missing one is skipped.",
+              "properties": {
+                "in_progress": { "type": "string", "default": "In Progress" },
+                "in_review": { "type": "string", "default": "In Review" },
+                "done": { "type": "string", "default": "Done" }
+              }
+            },
+            "comment": { "type": "boolean", "default": true, "description": "Post the PR or MR link and review notes as comments." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "gitlab" },
+            "label": { "type": "string", "default": "factory" }
+          }
+        }
+      ]
+    }
+  }
+}

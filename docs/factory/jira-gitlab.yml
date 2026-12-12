@@ -1,0 +1,41 @@
+# Work from a Jira Cloud project, merge requests on GitLab, reviewed in Merge Flow.
+version: 1
+name: Checkout service
+
+queue:
+  sources:
+    - type: app
+    - type: jira
+      site: https://example.atlassian.net
+      jql: project = SHOP AND labels = factory AND statusCategory != Done
+      statuses:
+        in_progress: In Progress
+        in_review: Code Review
+        done: Done
+
+code_host:
+  type: gitlab
+  url: https://gitlab.example.com
+  base_branch: develop
+
+loops:
+  max_parallel: 2
+  harness: claude-code
+
+verify:
+  commands:
+    - name: unit tests
+      run: npm test
+    - name: types
+      run: npm run typecheck
+
+review:
+  agent:
+    harness: codex
+
+integrations:
+  mergeflow:
+    enabled: true
+
+budget:
+  daily_usd: 40
