@@ -83,8 +83,9 @@ Failures do not dead-end: they return to the queue as new work.
 
 Every transition is an event on the existing bus, so the current Overview,
 History and push channels see factory work with no extra plumbing. The
-engine stores items in the existing SQLite store, in new tables
-(`factory_item`, `factory_try`, `factory_event`).
+engine stores items in its own SQLite file, `<data dir>/factory.sqlite`
+(tables `factory_item` and `factory_event`), so it can change schema apart
+from the monitor's store; `crates/factory` owns it.
 
 Concurrency: an item is claimed by one loop at a time (a row lock in
 SQLite). A source item that changes while a loop runs is re-read at the next
