@@ -4,6 +4,7 @@ members = [
     "apps/desktop/src-tauri",
     "crates/adapters",
     "crates/core",
+    "crates/factory",
     "crates/hook",
     "crates/protocol",
 ]
@@ -17,6 +18,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 agentscope-adapters = { path = "crates/adapters" }
 agentscope-core = { path = "crates/core" }
+agentscope-factory = { path = "crates/factory" }
 agentscope-protocol = { path = "crates/protocol" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }

@@ -1,5 +1,7 @@
-# The default factory (Careful recipe). Every value shown is the default,
-# so `version: 1` alone means the same thing. See docs/FACTORY.md.
+# The Careful recipe as setup writes it. Every value is the default except
+# three that setup fills in: the GitHub source, the verify commands it
+# detected, and the review harness (by default the other harness from
+# loops.harness). See docs/FACTORY.md.
 version: 1
 
 queue:
