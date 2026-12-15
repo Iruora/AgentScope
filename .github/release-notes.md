@@ -1,6 +1,14 @@
 See every local AI coding agent, its subagents, and which ones are waiting for your approval. Works with Claude Code, Codex, Copilot CLI and Cursor.
 
-**What's new in 1.4**
+**What's new in 1.5: the start of the software factory**
+
+- **Approve or deny Codex prompts.** Turn on Answer approvals for Codex in Settings → Integrations, then trust the AgentScope hook once in Codex's `/hooks`. Its permission prompts reach the Approvals inbox, the tray and the popup, like Claude Code's.
+- **The `agentscope` command.** It ships with the app (Settings → Command line and MCP shows where). `agentscope factory init` sets a repo up, `add` queues work, and `run` lets Claude Code or Codex work on an item in its own git worktree and branch, inside the limits in `.agentscope/factory.yml`. Each run retries until your tests pass and tells every retry why the last one failed. `decide` approves, asks for changes or rejects the result.
+- **Factory API and MCP server.** The app serves the factory on its local API, with live events. `agentscope mcp` lets an agent read the item it is working on and the repo's lessons, and queue follow-up work.
+
+Opening pull requests, the review agent and the factory board in the app come in 1.6. See [docs/FACTORY.md](https://github.com/Iruora/AgentScope/blob/main/docs/FACTORY.md).
+
+**New in 1.4**
 
 - **Usage and cost.** A new Usage page shows tokens and an estimated cost per day, harness, repo and model over 7, 30 or 90 days, using list prices bundled with the app. History rows and session pages show each session's estimate.
 - **Stuck and loop alerts.** Cards and session pages flag a tool that has run for 10 minutes, the same command failing 3 times in a row, a session that went quiet for 15 minutes, and two agents editing the same file. Turn on notifications for them in Settings → Notifications.

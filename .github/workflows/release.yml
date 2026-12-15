@@ -182,9 +182,10 @@ jobs:
           $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json | ConvertFrom-Json).version
           $out = "target/${{ matrix.target }}/release"
           $dir = New-Item -ItemType Directory -Force -Path "portable/AgentScope"
-          # The app looks for agentscope-hook.exe next to itself.
+          # The app looks for agentscope-hook.exe and agentscope-cli.exe next to itself.
           Copy-Item "$out/agentscope-desktop.exe" "$dir/AgentScope.exe"
           Copy-Item "$out/agentscope-hook.exe" "$dir/agentscope-hook.exe"
+          Copy-Item "$out/agentscope-cli.exe" "$dir/agentscope-cli.exe"
           # Tells the app it cannot update itself, so it links to the download instead.
           Set-Content "$dir/portable.txt" "Portable AgentScope. Download new versions from https://github.com/Iruora/AgentScope/releases/latest"
           $zip = "AgentScope_${version}_${{ matrix.arch }}_portable.zip"

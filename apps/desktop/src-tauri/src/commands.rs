@@ -287,6 +287,13 @@ pub fn open_new_issue() -> Result<(), String> {
     tauri_plugin_opener::open_url(NEW_ISSUE_URL, None::<&str>).map_err(|e| e.to_string())
 }
 
+/// Where the bundled `agentscope` command line is, if this build has it.
+#[tauri::command]
+#[specta::specta]
+pub fn get_cli_path(runtime: State<'_, Runtime>) -> Option<String> {
+    shim::cli_path(&runtime.data_dir).map(|p| p.display().to_string())
+}
+
 /// Approvals waiting for an answer in AgentScope right now.
 #[tauri::command]
 #[specta::specta]

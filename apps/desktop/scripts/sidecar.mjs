@@ -1,5 +1,5 @@
-// Builds the agentscope-hook shim and copies it to where Tauri expects the
-// sidecar: src-tauri/binaries/agentscope-hook-<target-triple>[.exe].
+// Builds the agentscope-hook shim and the agentscope CLI and copies them to
+// where Tauri expects sidecars: src-tauri/binaries/<name>-<target-triple>[.exe].
 //
 //   pnpm sidecar            debug build (used by `tauri dev`)
 //   pnpm sidecar --release  release build (used by `tauri build`)
@@ -22,7 +22,7 @@ const hostTriple = () =>
 const triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple();
 const crossCompiling = triple !== hostTriple();
 
-const args = ["build", "-p", "agentscope-hook"];
+const args = ["build", "-p", "agentscope-hook", "-p", "agentscope-cli"];
 if (release) args.push("--release");
 if (crossCompiling) args.push("--target", triple);
 execFileSync("cargo", args, { cwd: root, stdio: "inherit" });
@@ -31,8 +31,12 @@ const exe = triple.includes("windows") ? ".exe" : "";
 const profileDir = join(root, "target", crossCompiling ? triple : "", release ? "release" : "debug");
 const outDir = join(root, "apps/desktop/src-tauri/binaries");
 mkdirSync(outDir, { recursive: true });
-const out = join(outDir, `agentscope-hook-${triple}${exe}`);
-// Copy then rename so a running app never sees a half-written shim.
-copyFileSync(join(profileDir, `agentscope-hook${exe}`), `${out}.tmp`);
-renameSync(`${out}.tmp`, out);
-console.log(`sidecar ready: ${out}`);
+// The CLI's cargo binary is `agentscope`; as a sidecar it is `agentscope-cli`,
+// so the copy Tauri puts in target/<profile> never replaces the cargo binary.
+for (const [bin, name] of [["agentscope-hook", "agentscope-hook"], ["agentscope", "agentscope-cli"]]) {
+  const out = join(outDir, `${name}-${triple}${exe}`);
+  // Copy then rename so a running app never sees a half-written sidecar.
+  copyFileSync(join(profileDir, `${bin}${exe}`), `${out}.tmp`);
+  renameSync(`${out}.tmp`, out);
+  console.log(`sidecar ready: ${out}`);
+}

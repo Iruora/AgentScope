@@ -1,4 +1,4 @@
-import { Bell, CircleAlert, Smartphone, CircleCheck, ClipboardCopy, FileCode2, History, Keyboard, Plug, RefreshCw, ShieldCheck, Stethoscope, TriangleAlert } from "lucide-react";
+import { Bell, CircleAlert, Smartphone, CircleCheck, ClipboardCopy, FileCode2, History, Keyboard, Plug, RefreshCw, ShieldCheck, SquareTerminal, Stethoscope, TriangleAlert } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
@@ -7,6 +7,7 @@ import { Button, Card, Code, IconTile, Notice, PageIntro, Pill, cx, type Tone } 
 import {
   useAppInfo,
   useCheckForUpdate,
+  useCliPath,
   useCopyDebugReport,
   useDiagnostics,
   useOpenNewIssue,
@@ -48,6 +49,7 @@ export function Settings() {
       <ShortcutsSection />
       <HistorySection />
       <UpdatesSection />
+      <CommandLineSection />
       <DiagnosticsSection />
     </div>
   );
@@ -530,6 +532,75 @@ export function untestedVersion(h: HarnessDiagnostics): boolean {
   if (!h.version || !/^\d/.test(h.testedVersion)) return false;
   const version = h.version.match(/\d+(\.\d+)*/)?.[0] ?? "";
   return version !== h.testedVersion && !version.startsWith(`${h.testedVersion}.`);
+}
+
+/** A shell word for `path`, quoted for the current OS. */
+function shellPath(path: string): string {
+  return isWindows ? `"${path}"` : `'${path.replace(/'/g, `'\\''`)}'`;
+}
+
+const isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+
+function CommandLineSection() {
+  const cli = useCliPath();
+  const path = cli.data;
+  if (cli.isLoading) return null;
+  const q = path ? shellPath(path) : "";
+  const snippets: { label: string; text: string }[] = path
+    ? [
+        isWindows
+          ? { label: "Use it in a terminal (add its folder to PATH as agentscope-cli, or call it by its full path)", text: `${q} factory status` }
+          : { label: "Put it on your PATH", text: `ln -sf ${q} /usr/local/bin/agentscope` },
+        { label: "Give Claude Code the factory tools (MCP)", text: `claude mcp add agentscope -- ${q} mcp` },
+        { label: "Give Codex the factory tools (MCP), in ~/.codex/config.toml", text: `[mcp_servers.agentscope]\ncommand = ${JSON.stringify(path)}\nargs = ["mcp"]` },
+      ]
+    : [];
+  return (
+    <SettingsCard
+      icon={SquareTerminal}
+      title="Command line and MCP"
+      description="The agentscope command drives the software factory: add work, run a loop, decide at review. Agents can use the same factory through its MCP server."
+    >
+      <div className="flex flex-col gap-3 px-5 py-4">
+        {!path && (
+          <Notice tone="warn" icon={TriangleAlert}>
+            This build has no agentscope command. Install AgentScope from a release to get it.
+          </Notice>
+        )}
+        {path && (
+          <p className="text-[12px] text-muted">
+            Installed at <Code>{path}</Code>
+          </p>
+        )}
+        {snippets.map((s) => (
+          <Snippet key={s.label} label={s.label} text={s.text} />
+        ))}
+      </div>
+    </SettingsCard>
+  );
+}
+
+function Snippet({ label, text }: { label: string; text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div>
+      <p className="mb-1 text-[11px] font-semibold text-ink-2">{label}</p>
+      <div className="flex items-start gap-2">
+        <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-surface-2 px-3 py-2 font-mono text-[11px] text-ink">{text}</pre>
+        <Button
+          size="sm"
+          icon={ClipboardCopy}
+          onClick={async () => {
+            await navigator.clipboard.writeText(text);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          }}
+        >
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 function DiagnosticsSection() {
