@@ -200,14 +200,33 @@ pub fn attempt(
             report.checks.push(r);
             if failed {
                 let last = report.checks.last().expect("just pushed");
-                report.reason = Some(format!(
-                    "verify `{}` failed:\n{}",
-                    last.name, last.output_tail
-                ));
+                report.reason = Some(check_failure(last));
                 break;
             }
         }
     }
     report.passed = report.reason.is_none();
     Ok(report)
+}
+
+/// Why a verify command failed, in words the next try can act on. The
+/// output tail follows on the next lines when there is any.
+pub fn check_failure(c: &CheckResult) -> String {
+    let how = if c.timed_out {
+        "ran past its time limit".to_string()
+    } else {
+        match c.exit_code {
+            Some(code) => format!("exited with code {code}"),
+            None => "was stopped by a signal".to_string(),
+        }
+    };
+    let out = c.output_tail.trim();
+    if out.is_empty() {
+        format!("verify `{}` failed: it {how} and printed nothing", c.name)
+    } else {
+        format!(
+            "verify `{}` failed: it {how}. Its output ends with:\n{out}",
+            c.name
+        )
+    }
 }

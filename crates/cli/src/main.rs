@@ -449,11 +449,13 @@ fn progress_line(v: &Value) -> String {
                     r["cost_usd"].as_f64().unwrap_or(0.0)
                 )
             } else {
-                format!(
-                    "Try {} failed: {}",
-                    v["number"],
-                    first_line(r["reason"].as_str().unwrap_or(""))
-                )
+                let reason = r["reason"].as_str().unwrap_or("");
+                let mut s = format!("Try {} failed: {}", v["number"], first_line(reason));
+                let rest: Vec<&str> = reason.lines().skip(1).collect();
+                for line in &rest[rest.len().saturating_sub(8)..] {
+                    s.push_str(&format!("\n    {line}"));
+                }
+                s
             }
         }
         _ => v.to_string(),
