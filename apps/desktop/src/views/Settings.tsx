@@ -549,7 +549,7 @@ function CommandLineSection() {
   const snippets: { label: string; text: string }[] = path
     ? [
         isWindows
-          ? { label: "Use it in a terminal (add its folder to PATH, or call it by its full path)", text: `${q} factory status` }
+          ? { label: "Use it in a terminal (add its folder to PATH as agentscope-cli, or call it by its full path)", text: `${q} factory status` }
           : { label: "Put it on your PATH", text: `ln -sf ${q} /usr/local/bin/agentscope` },
         { label: "Give Claude Code the factory tools (MCP)", text: `claude mcp add agentscope -- ${q} mcp` },
         { label: "Give Codex the factory tools (MCP), in ~/.codex/config.toml", text: `[mcp_servers.agentscope]\ncommand = ${JSON.stringify(path)}\nargs = ["mcp"]` },

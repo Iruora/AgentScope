@@ -31,10 +31,12 @@ const exe = triple.includes("windows") ? ".exe" : "";
 const profileDir = join(root, "target", crossCompiling ? triple : "", release ? "release" : "debug");
 const outDir = join(root, "apps/desktop/src-tauri/binaries");
 mkdirSync(outDir, { recursive: true });
-for (const name of ["agentscope-hook", "agentscope"]) {
+// The CLI's cargo binary is `agentscope`; as a sidecar it is `agentscope-cli`,
+// so the copy Tauri puts in target/<profile> never replaces the cargo binary.
+for (const [bin, name] of [["agentscope-hook", "agentscope-hook"], ["agentscope", "agentscope-cli"]]) {
   const out = join(outDir, `${name}-${triple}${exe}`);
   // Copy then rename so a running app never sees a half-written sidecar.
-  copyFileSync(join(profileDir, `${name}${exe}`), `${out}.tmp`);
+  copyFileSync(join(profileDir, `${bin}${exe}`), `${out}.tmp`);
   renameSync(`${out}.tmp`, out);
   console.log(`sidecar ready: ${out}`);
 }

@@ -11,7 +11,10 @@ fn ensure_sidecar_placeholder() {
     } else {
         ""
     };
-    for name in ["agentscope-hook", "agentscope"] {
+    // The CLI sidecar is `agentscope-cli`: tauri-build copies sidecars into
+    // target/<profile> without the triple, and `agentscope` there is the
+    // cargo binary itself.
+    for name in ["agentscope-hook", "agentscope-cli"] {
         let path = dir.join(format!("{name}-{target}{exe}"));
         if !path.exists() {
             std::fs::create_dir_all(&dir).expect("failed to create binaries/");

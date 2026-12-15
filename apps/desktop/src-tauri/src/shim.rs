@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 
 const SHIM_NAME: &str = "agentscope-hook";
-const CLI_NAME: &str = "agentscope";
+/// Installed as `agentscope-cli`; users link it as `agentscope`.
+const CLI_NAME: &str = "agentscope-cli";
 
 fn file_name(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)

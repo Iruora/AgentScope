@@ -39,7 +39,7 @@
     ],
     "externalBin": [
       "binaries/agentscope-hook",
-      "binaries/agentscope"
+      "binaries/agentscope-cli"
     ],
     "license": "MIT OR Apache-2.0",
     "macOS": {
