@@ -1,0 +1,148 @@
+//! Runs a harness to the end of its turn, streaming its events, with a time
+//! limit. Plain threads, no async runtime, so the CLI can use it as is.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use crate::config::Harness;
+use crate::harness::LaunchSpec;
+use crate::stream::{parse_claude_line, parse_codex_line, LoopEvent};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunOutcome {
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    /// From the harness's own `Finished` event; false if it sent none.
+    pub finished_ok: bool,
+    pub error: Option<String>,
+    pub cost_usd: f64,
+    pub output_tokens: u64,
+    pub last_message: Option<String>,
+    /// The last lines the harness wrote to stderr.
+    pub stderr_tail: String,
+}
+
+impl RunOutcome {
+    pub fn ok(&self) -> bool {
+        !self.timed_out && self.exit_code == Some(0) && self.finished_ok
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    #[error("could not start {program}: {source}")]
+    Spawn {
+        program: String,
+        source: std::io::Error,
+    },
+}
+
+const STDERR_TAIL_BYTES: usize = 8 * 1024;
+
+pub fn run(
+    spec: &LaunchSpec,
+    limit: Duration,
+    mut on_event: impl FnMut(&LoopEvent),
+) -> Result<RunOutcome, RunError> {
+    let mut command = Command::new(&spec.program);
+    crate::proc::own_group(&mut command);
+    let mut child = command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|source| RunError::Spawn {
+            program: spec.program.clone(),
+            source,
+        })?;
+
+    let mut stdin = child.stdin.take().expect("piped");
+    let prompt = spec.stdin.clone();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(prompt.as_bytes());
+    });
+    let stdout = child.stdout.take().expect("piped");
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut stderr = child.stderr.take().expect("piped");
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        let start = buf.len().saturating_sub(STDERR_TAIL_BYTES);
+        String::from_utf8_lossy(&buf[start..]).into_owned()
+    });
+
+    let parse = match spec.harness {
+        Harness::ClaudeCode => parse_claude_line,
+        Harness::Codex => parse_codex_line,
+    };
+    let mut out = RunOutcome {
+        exit_code: None,
+        timed_out: false,
+        finished_ok: false,
+        error: None,
+        cost_usd: 0.0,
+        output_tokens: 0,
+        last_message: None,
+        stderr_tail: String::new(),
+    };
+    let mut handle = |line: &str, out: &mut RunOutcome| {
+        for ev in parse(line) {
+            match &ev {
+                LoopEvent::Message { text } => out.last_message = Some(text.clone()),
+                LoopEvent::Usage {
+                    output_tokens,
+                    cost_usd,
+                    ..
+                } => {
+                    out.output_tokens += output_tokens;
+                    out.cost_usd += cost_usd.unwrap_or(0.0);
+                }
+                LoopEvent::Finished { ok, error } => {
+                    out.finished_ok = *ok;
+                    out.error = error.clone();
+                }
+                _ => {}
+            }
+            on_event(&ev);
+        }
+    };
+
+    let deadline = Instant::now() + limit;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => handle(&line, &mut out),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if Instant::now() >= deadline {
+            out.timed_out = true;
+            crate::proc::kill_tree(&mut child);
+            break;
+        }
+    }
+    let status = child.wait().ok();
+    while let Ok(line) = rx.try_recv() {
+        handle(&line, &mut out);
+    }
+    out.exit_code = status.and_then(|s| s.code());
+    out.stderr_tail = err_thread.join().unwrap_or_default();
+    if let Some(f) = &spec.last_message_file {
+        if let Ok(text) = std::fs::read_to_string(f) {
+            out.last_message = Some(text.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .or(out.last_message);
+        }
+    }
+    Ok(out)
+}

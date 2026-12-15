@@ -4,10 +4,18 @@
 //! runner): the `factory.yml` model, the item lifecycle and the item store.
 //! It has no Tauri or harness dependencies.
 
+pub mod attempt;
 pub mod config;
+pub mod harness;
 pub mod item;
 pub mod lifecycle;
+pub mod proc;
+pub mod run;
 pub mod store;
+pub mod stream;
+pub mod verify;
+pub mod walls;
+pub mod worktree;
 
 pub use config::{ConfigError, FactoryConfig};
 pub use item::{Item, ItemId, ItemKind, NewItem, SourceKind};

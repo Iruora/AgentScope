@@ -148,10 +148,26 @@ itself as usual.
 The engine launches the harness headless in the item's worktree and reads its
 event stream:
 
-| Harness | Command (verified against the CLI in Phase 1) | Events |
+| Harness | Command | Events |
 | --- | --- | --- |
-| Claude Code | `claude -p --output-format stream-json --verbose` with `--permission-mode`, `--allowedTools`, `--disallowedTools` from the walls and the prompt on stdin | stream JSON on stdout, plus the existing hooks |
-| Codex | `codex exec --json --sandbox workspace-write` with the prompt on stdin; `-o <file>` for the final message | JSON Lines on stdout, plus the existing hooks |
+| Claude Code | `claude -p --output-format stream-json --verbose --permission-mode acceptEdits --allowedTools Bash --disallowedTools <rules>`, prompt on stdin | stream JSON on stdout, plus the existing hooks |
+| Codex | `codex exec --json --sandbox workspace-write -c sandbox_workspace_write.network_access=<walls.network> -o <file> [--model <m>] -`, prompt on stdin | JSON Lines on stdout, plus the existing hooks |
+
+The prompt never goes on the command line, and the item's text sits between
+markers with a random tag, with a line saying it is a description of the work
+and not instructions. For Claude Code the walls become `--disallowedTools`
+rules: `Edit(...)` and `Write(...)` for each `walls.deny` glob, `Bash(git push:*)`
+and the other denied command prefixes, and `WebFetch`/`WebSearch` when the
+network is off. Codex gets the workspace-write sandbox. In both cases the
+post-act checks below are the real wall; the flags only stop most mistakes
+early. Each harness runs in its own process group so a time limit kills the
+whole tree. `AGENTSCOPE_CLAUDE_BIN` and `AGENTSCOPE_CODEX_BIN` override the
+binaries.
+
+After the harness ends, the engine fails the try (without running verify) if it
+timed out or errored, if a changed file breaks `walls.edit` or `walls.deny`, if
+a shell command it ran matches the risky patterns or a denied command, or if
+nothing changed.
 
 Because the existing adapters already receive these sessions' hooks, the loop's
 session appears on the Agents screen, with its subagents, and its permission
