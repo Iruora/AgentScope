@@ -11,11 +11,13 @@ fn ensure_sidecar_placeholder() {
     } else {
         ""
     };
-    let path = dir.join(format!("agentscope-hook-{target}{exe}"));
-    if !path.exists() {
-        std::fs::create_dir_all(&dir).expect("failed to create binaries/");
-        std::fs::write(&path, b"").expect("failed to write the sidecar placeholder");
-        println!("cargo:warning=agentscope-hook sidecar missing; wrote an empty placeholder. Run `pnpm sidecar` for a working shim.");
+    for name in ["agentscope-hook", "agentscope"] {
+        let path = dir.join(format!("{name}-{target}{exe}"));
+        if !path.exists() {
+            std::fs::create_dir_all(&dir).expect("failed to create binaries/");
+            std::fs::write(&path, b"").expect("failed to write the sidecar placeholder");
+            println!("cargo:warning={name} sidecar missing; wrote an empty placeholder. Run `pnpm sidecar` for working sidecars.");
+        }
     }
 }
 

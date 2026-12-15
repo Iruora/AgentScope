@@ -93,6 +93,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::copy_debug_report,
             commands::open_new_issue,
             commands::get_answerable,
+            commands::get_cli_path,
             commands::answer_approval,
             commands::release_approval,
             commands::show_session,

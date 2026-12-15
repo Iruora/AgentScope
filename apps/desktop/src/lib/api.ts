@@ -142,6 +142,15 @@ export function useInstallUpdate() {
 }
 
 /** Settings → Diagnostics, refreshed while it is on screen. */
+/** The bundled `agentscope` command line, or null when this build lacks it. */
+export function useCliPath() {
+  return useQuery({
+    queryKey: ["cli-path"],
+    queryFn: () => commands.getCliPath(),
+    staleTime: Infinity,
+  });
+}
+
 export function useDiagnostics() {
   return useQuery({
     queryKey: ["diagnostics"],

@@ -34,6 +34,8 @@ export const commands = {
 	openNewIssue: () => typedError<null, string>(__TAURI_INVOKE("open_new_issue")),
 	/**  Approvals waiting for an answer in AgentScope right now. */
 	getAnswerable: () => __TAURI_INVOKE<string[]>("get_answerable"),
+	/**  Where the bundled `agentscope` command line is, if this build has it. */
+	getCliPath: () => __TAURI_INVOKE<string | null>("get_cli_path"),
 	/**  Answers a waiting permission prompt. The agent goes on (or stops) at once. */
 	answerApproval: (approvalId: string, allow: boolean) => typedError<null, string>(__TAURI_INVOKE("answer_approval", { approvalId, allow })),
 	/**  Hands a waiting prompt back to the harness, which then asks in the terminal. */

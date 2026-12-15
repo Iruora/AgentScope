@@ -53,6 +53,20 @@ On first launch AgentScope lists the harnesses it found and lets you connect eac
 
 Turn on **Answer approvals from AgentScope** for Claude Code or Codex in **Settings → Integrations** to approve or deny its permission prompts from the Approvals inbox, the tray menu, or a small popup that appears in the corner of the screen without taking focus. A prompt waits in AgentScope for the time you choose (60 seconds by default); if you don't answer, press **Ask in terminal**, or AgentScope is closed, the agent asks in the terminal as usual. Commands that look risky, like `rm -rf`, a force push or a piped install, take a second click unless you turn that off. Codex runs a changed hook only after you trust it again: after turning this on or off, open Codex, type `/hooks` and trust the AgentScope entries.
 
+### Software factory (preview)
+
+AgentScope 1.5 starts turning it into a software factory: a queue of work, agent loops that build and verify it, and a review gate where you decide. The `agentscope` command ships with the app (**Settings → Command line and MCP** shows where):
+
+```sh
+agentscope factory init                      # writes .agentscope/factory.yml; set verify.commands to your tests
+agentscope factory add "Fix the login redirect" --kind bug --accept "redirects to /home after login"
+agentscope factory run                       # Claude Code or Codex works in its own worktree until verify passes
+agentscope factory list
+agentscope factory decide <id> approve       # or: changes --note "...", reject
+```
+
+`agentscope mcp` gives agents the same factory as MCP tools. The design and roadmap are in [docs/FACTORY.md](docs/FACTORY.md).
+
 ### Phone push
 
 **Settings → Phone push** sends the same alerts to your phone through ntfy, Pushover, a Discord or Slack webhook, or a Telegram bot. It is off by default, and unless you include names and commands, the message only says that an agent needs you.
