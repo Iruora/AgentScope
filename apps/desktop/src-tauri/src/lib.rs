@@ -239,8 +239,17 @@ fn spawn_ingest(app: AppHandle, engine: Arc<Engine>, data_dir: PathBuf) {
         let (tx, mut rx) = mpsc::channel(1024);
         let (decide_tx, decide_rx) = mpsc::channel(64);
         spawn_decide_loop(app.clone(), engine.clone(), decide_rx);
+        // The factory API rides on the same server and token
+        // (docs/FACTORY.md section 10). Without it the app still monitors.
+        let factory_api = match agentscope_factory::Factory::open(&data_dir) {
+            Ok(factory) => agentscope_factory::api::router(factory),
+            Err(err) => {
+                tracing::error!(%err, "factory store failed to open; factory API off");
+                axum::Router::new()
+            }
+        };
         // Start listening before draining so nothing new lands in the spool meanwhile.
-        let _server = match IngestServer::start(&data_dir, tx, decide_tx).await {
+        let _server = match IngestServer::start_with(&data_dir, tx, decide_tx, factory_api).await {
             Ok(server) => {
                 *app.state::<Runtime>()
                     .ingest_port

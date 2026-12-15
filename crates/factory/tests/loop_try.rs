@@ -103,6 +103,7 @@ fn run_try(cfg: &FactoryConfig, work: &str, tool: &str) -> agentscope_factory::a
         Harness::ClaudeCode,
         &wt.path,
         &prompt,
+        Vec::new(),
         Duration::from_secs(20),
         || wt.changed_files(),
         |_| events += 1,
@@ -182,4 +183,28 @@ fn the_prompt_fences_ticket_text() {
     assert!(p.contains("- Keep it short"));
     assert!(p.contains("- try 1: tests failed"));
     assert!(p.contains(".env*"));
+}
+
+#[test]
+fn a_silent_failing_check_still_says_why() {
+    use agentscope_factory::attempt::check_failure;
+    use agentscope_factory::verify::CheckResult;
+    let mut c = CheckResult {
+        name: "tests".into(),
+        passed: false,
+        exit_code: Some(1),
+        timed_out: false,
+        output_tail: "  \n".into(),
+        seconds: 0.1,
+    };
+    assert_eq!(
+        check_failure(&c),
+        "verify `tests` failed: it exited with code 1 and printed nothing"
+    );
+    c.output_tail = "test login ... FAILED\nassertion failed".into();
+    let r = check_failure(&c);
+    assert!(r.starts_with("verify `tests` failed: it exited with code 1. Its output ends with:\n"));
+    assert!(r.ends_with("assertion failed"));
+    c.timed_out = true;
+    assert!(check_failure(&c).contains("ran past its time limit"));
 }

@@ -17,6 +17,7 @@ use agentscope_protocol::{
 };
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use tokio::net::TcpListener;
@@ -53,6 +54,17 @@ impl IngestServer {
         tx: mpsc::Sender<RawHookEvent>,
         decide_tx: mpsc::Sender<DecideRequest>,
     ) -> io::Result<Self> {
+        Self::start_with(data_dir, tx, decide_tx, Router::new()).await
+    }
+
+    /// Like [`IngestServer::start`], also serving `extra` (such as the
+    /// factory API). Every `extra` route needs the same token.
+    pub async fn start_with(
+        data_dir: &Path,
+        tx: mpsc::Sender<RawHookEvent>,
+        decide_tx: mpsc::Sender<DecideRequest>,
+        extra: Router,
+    ) -> io::Result<Self> {
         fs::create_dir_all(data_dir)?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
@@ -68,16 +80,19 @@ impl IngestServer {
             })?,
         )?;
 
+        let ctx = Ctx {
+            token,
+            tx,
+            decide_tx,
+        };
+        let extra = extra.layer(middleware::from_fn_with_state(ctx.clone(), require_token));
         let app = Router::new()
             .route("/v1/health", get(|| async { "ok" }))
             .route(INGEST_PATH, post(receive))
             .route(DECIDE_PATH, post(decide))
-            .layer(DefaultBodyLimit::max(MAX_PAYLOAD_BYTES + 64 * 1024))
-            .with_state(Ctx {
-                token,
-                tx,
-                decide_tx,
-            });
+            .with_state(ctx)
+            .merge(extra)
+            .layer(DefaultBodyLimit::max(MAX_PAYLOAD_BYTES + 64 * 1024));
         let (shutdown, stop) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             let serve = axum::serve(listener, app).with_graceful_shutdown(async {
@@ -113,6 +128,18 @@ impl Drop for IngestServer {
         if self.shutdown.is_some() {
             let _ = fs::remove_file(&self.info_path);
         }
+    }
+}
+
+async fn require_token(
+    State(ctx): State<Ctx>,
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    if authorized(&ctx, req.headers()) {
+        next.run(req).await
+    } else {
+        axum::response::IntoResponse::into_response(StatusCode::UNAUTHORIZED)
     }
 }
 
@@ -269,6 +296,25 @@ mod tests {
         let mut resp = String::new();
         conn.read_to_string(&mut resp).await.unwrap();
         resp
+    }
+
+    #[tokio::test]
+    async fn extra_routes_need_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _rx) = mpsc::channel(8);
+        let (decide_tx, _decide_rx) = mpsc::channel(8);
+        let extra = Router::new().route("/v1/extra", axum::routing::post(|| async { "hi" }));
+        let server = IngestServer::start_with(dir.path(), tx, decide_tx, extra)
+            .await
+            .unwrap();
+        let info: IngestInfo =
+            serde_json::from_slice(&fs::read(ingest_info_path(dir.path())).unwrap()).unwrap();
+        assert!(post_to("/v1/extra", server.port, "wrong", "")
+            .await
+            .starts_with("HTTP/1.1 401"));
+        let ok = post_to("/v1/extra", server.port, &info.token, "").await;
+        assert!(ok.starts_with("HTTP/1.1 200") && ok.ends_with("hi"), "{ok}");
+        server.stop().await;
     }
 
     #[tokio::test]

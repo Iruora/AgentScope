@@ -27,7 +27,7 @@ export function Approvals({ onOpen }: { onOpen: (sessionId: string) => void }) {
       <Notice tone="accent" icon={ShieldCheck}>
         {answerable.size > 0
           ? "Prompts marked Answer here wait for you in AgentScope. Anything you don't answer goes back to the agent's terminal."
-          : "Answer each prompt in the agent's own terminal; Go to agent takes you there. To answer Claude Code prompts here, turn it on in Settings → Integrations."}
+          : "Answer each prompt in the agent's own terminal; Go to agent takes you there. To answer Claude Code or Codex prompts here, turn it on in Settings → Integrations."}
       </Notice>
 
       {snapshot.isSuccess && approvals.length === 0 && (

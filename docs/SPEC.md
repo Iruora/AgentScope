@@ -23,7 +23,7 @@ and which ones are blocked waiting for the user's approval.
 - Recent history (last 7 days by default) from on-disk transcripts.
 - **Observe only.** Pending approvals are shown, and "Go to agent" focuses the
   terminal or IDE window where the user answers. AgentScope never answers an
-  approval in v1. (v1.3 adds opt-in answering for Claude Code; see section 9.)
+  approval in v1. (v1.3 adds opt-in answering for Claude Code and v1.5 for Codex; see section 9.)
 - Desktop notifications when an agent starts waiting on the user.
 
 ### Out of scope for v1
@@ -350,20 +350,25 @@ Decided (2026-10-27):
 
 ## 9. Answering approvals (v1.3)
 
-Opt-in per harness, Claude Code only so far. Turning it on swaps the async
-`PermissionRequest` hook for a synchronous one that runs
-`agentscope-hook --decide` (timeout `DECIDE_MAX_WAIT_SECS` + 10 s).
+Opt-in per harness: Claude Code (v1.3) and Codex (v1.5). Copilot CLI's
+`preToolUse` fails closed and Cursor has no permission event, so both stay
+observe-only. Turning it on swaps the async `PermissionRequest` hook for a
+synchronous one that runs `agentscope-hook --decide` (timeout
+`DECIDE_MAX_WAIT_SECS` + 10 s). Codex takes a decision only from a
+synchronous hook (`"async": false`), in the same
+`hookSpecificOutput.decision` shape, and runs the changed hook only after the
+user trusts it again in `/hooks`; until then Settings shows "needs trust".
 
 1. The shim POSTs the event to `/v1/decide` and waits up to
    `DECIDE_MAX_WAIT_SECS` (130 s) for `{ "decision": null | {"behavior": "allow"} | {"behavior": "deny", "message"} }`.
 2. The app ingests the event as usual, registers the request against the new
    approval id, and holds it for the decide window (Settings, 60 s default).
 3. Approve or Deny (inbox, tray, popup) answers the request and marks the
-   approval resolved. The shim prints Claude Code's
+   approval resolved. The shim prints the harness's
    `hookSpecificOutput.decision`.
 4. Ask in terminal, the window running out, the approval closing elsewhere,
    or the app being unreachable all end with an empty answer: the shim prints
-   nothing and Claude Code shows its own prompt. If the app is offline the
+   nothing and the harness shows its own prompt. If the app is offline the
    shim spools the event like any other.
 
 Risky-looking commands (`apps/desktop/src/lib/risky-patterns.json`, shared by

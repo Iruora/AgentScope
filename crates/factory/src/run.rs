@@ -50,6 +50,7 @@ pub fn run(
     crate::proc::own_group(&mut command);
     let mut child = command
         .args(&spec.args)
+        .envs(spec.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&spec.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

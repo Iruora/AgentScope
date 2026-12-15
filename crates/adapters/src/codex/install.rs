@@ -30,6 +30,10 @@ use crate::{Diff, HookPlan, HookStatus, Result};
 
 const HOOK_TIMEOUT_SECS: u64 = 3;
 
+/// Longer than the app's longest decide window, so Codex never kills the
+/// shim before AgentScope lets go of the prompt.
+const DECIDE_TIMEOUT_SECS: u64 = agentscope_core::DECIDE_MAX_WAIT_SECS + 10;
+
 fn is_async(event: &str) -> bool {
     event != "SessionEnd"
 }
@@ -50,13 +54,42 @@ fn hook_entry(shim: &Path, event: &str) -> Value {
     })
 }
 
+/// With approvals answered from AgentScope, `PermissionRequest` runs in the
+/// foreground and waits for the user's answer: Codex only takes a decision
+/// from a synchronous hook. Without an answer the shim prints nothing and
+/// Codex asks as usual.
+fn decide_entry(shim: &Path, event: &str) -> Option<Value> {
+    (event == "PermissionRequest").then(|| {
+        json!({
+            "type": "command",
+            "command": format!("{} --decide", command(shim, event)),
+            "timeout": DECIDE_TIMEOUT_SECS,
+            // Spelled out because Codex hashes the normalized handler, which
+            // always has it.
+            "async": false,
+        })
+    })
+}
+
+/// The handler we install for `event`, as `CONFIG.install` writes it.
+fn installed_entry(shim: &Path, event: &str, answer: bool) -> Value {
+    answer
+        .then(|| decide_entry(shim, event))
+        .flatten()
+        .unwrap_or_else(|| hook_entry(shim, event))
+}
+
 const CONFIG: HookConfig<'static> = HookConfig {
     events: EVENTS,
     entry: &hook_entry,
     grouped: true,
     required: &[],
-    decide_entry: None,
+    decide_entry: Some(&decide_entry),
 };
+
+pub fn answers(home: &Path) -> bool {
+    CONFIG.answers(&home.join("hooks.json"))
+}
 
 /// Codex's key for an event in hook state, e.g. `pre_tool_use`.
 fn event_label(event: &str) -> String {
@@ -90,10 +123,12 @@ fn sorted(value: &Value) -> Value {
 /// The hash `/hooks` stores when the user trusts our hook for `event`: the
 /// SHA-256 of the key-sorted, compact JSON of the normalized definition
 /// (codex-rs `hooks/src/engine/discovery.rs`, `hook_hash`).
-pub fn trust_hash(shim: &Path, event: &str) -> String {
+/// `answer` picks the handler that answers approvals, which Codex sees as a
+/// new hook to trust.
+pub fn trust_hash(shim: &Path, event: &str, answer: bool) -> String {
     let identity = json!({
         "event_name": event_label(event),
-        "hooks": [hook_entry(shim, event)],
+        "hooks": [installed_entry(shim, event, answer)],
     });
     let bytes = serde_json::to_vec(&sorted(&identity)).unwrap_or_default();
     let digest = Sha256::digest(bytes);
@@ -125,9 +160,10 @@ pub fn status(home: &Path, shim: &Path) -> HookStatus {
         return status;
     }
     let trusted = trusted_hashes(&home.join("config.toml"));
+    let answer = answers(home);
     if EVENTS
         .iter()
-        .all(|e| trusted.contains(&trust_hash(shim, e)))
+        .all(|e| trusted.contains(&trust_hash(shim, e, answer)))
     {
         HookStatus::Installed
     } else {
@@ -140,7 +176,7 @@ pub fn install(home: &Path, plan: &HookPlan) -> Result<Diff> {
         &home.join("hooks.json"),
         &plan.shim_path,
         plan.dry_run,
-        false,
+        plan.answer_approvals,
     )
 }
 
@@ -183,7 +219,7 @@ mod tests {
         };
         if !cfg!(windows) {
             assert_eq!(
-                trust_hash(Path::new("/x/agentscope-hook"), "Stop"),
+                trust_hash(Path::new("/x/agentscope-hook"), "Stop", false),
                 expected
             );
         }
@@ -229,7 +265,7 @@ mod tests {
             config.push_str(&format!(
                 "\n[hooks.state.\"{path}:{}:{i}:0\"]\ntrusted_hash = \"{}\"\n",
                 event_label(event),
-                trust_hash(shim, event)
+                trust_hash(shim, event, false)
             ));
         }
         fs::write(home.path().join("config.toml"), config).unwrap();
@@ -247,5 +283,61 @@ mod tests {
                 .unwrap();
         assert_eq!(restored["hooks"]["Stop"].as_array().unwrap().len(), 1);
         assert!(restored["hooks"].get("PreToolUse").is_none());
+    }
+
+    #[test]
+    fn answering_installs_a_waiting_permission_hook_that_needs_new_trust() {
+        let home = tempfile::tempdir().unwrap();
+        let shim = Path::new("/opt/agentscope-hook");
+        let mut p = plan("/opt/agentscope-hook");
+        p.answer_approvals = true;
+        install(home.path(), &p).unwrap();
+        assert!(answers(home.path()));
+        let hooks: Value =
+            serde_json::from_str(&fs::read_to_string(home.path().join("hooks.json")).unwrap())
+                .unwrap();
+        let perm = &hooks["hooks"]["PermissionRequest"][0]["hooks"][0];
+        assert!(perm["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("--event PermissionRequest --decide"));
+        assert_eq!(
+            perm["async"], false,
+            "Codex takes decisions from synchronous hooks only"
+        );
+        assert_eq!(perm["timeout"], DECIDE_TIMEOUT_SECS);
+        // Other events stay in the background.
+        assert_eq!(hooks["hooks"]["Stop"][0]["hooks"][0]["async"], true);
+        assert_eq!(status(home.path(), shim), HookStatus::NeedsTrust);
+
+        // The deciding hook has its own trust hash, over what is installed.
+        assert_ne!(
+            trust_hash(shim, "PermissionRequest", true),
+            trust_hash(shim, "PermissionRequest", false)
+        );
+        assert_eq!(
+            trust_hash(shim, "Stop", true),
+            trust_hash(shim, "Stop", false)
+        );
+        let path = home
+            .path()
+            .join("hooks.json")
+            .display()
+            .to_string()
+            .replace('\\', "\\\\");
+        let mut config = String::new();
+        for (i, event) in EVENTS.iter().enumerate() {
+            config.push_str(&format!(
+                "[hooks.state.\"{path}:{}:{i}:0\"]\ntrusted_hash = \"{}\"\n",
+                event_label(event),
+                trust_hash(shim, event, true)
+            ));
+        }
+        fs::write(home.path().join("config.toml"), config).unwrap();
+        assert_eq!(status(home.path(), shim), HookStatus::Installed);
+
+        // Turning answering off goes back to the background hook.
+        install(home.path(), &plan("/opt/agentscope-hook")).unwrap();
+        assert!(!answers(home.path()));
     }
 }

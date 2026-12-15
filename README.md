@@ -49,9 +49,9 @@ On first launch AgentScope lists the harnesses it found and lets you connect eac
 | Copilot CLI | its own file, `~/.copilot/hooks/agentscope.json` | `events.jsonl` and lock files in `~/.copilot/session-state` |
 | Cursor | `~/.cursor/hooks.json` | hooks only; approvals are inferred and marked *inferred* |
 
-### Answering approvals (Claude Code)
+### Answering approvals (Claude Code and Codex)
 
-Turn on **Answer approvals from AgentScope** for Claude Code in **Settings → Integrations** to approve or deny its permission prompts from the Approvals inbox, the tray menu, or a small popup that appears in the corner of the screen without taking focus. A prompt waits in AgentScope for the time you choose (60 seconds by default); if you don't answer, press **Ask in terminal**, or AgentScope is closed, Claude Code asks in the terminal as usual. Commands that look risky, like `rm -rf`, a force push or a piped install, take a second click unless you turn that off.
+Turn on **Answer approvals from AgentScope** for Claude Code or Codex in **Settings → Integrations** to approve or deny its permission prompts from the Approvals inbox, the tray menu, or a small popup that appears in the corner of the screen without taking focus. A prompt waits in AgentScope for the time you choose (60 seconds by default); if you don't answer, press **Ask in terminal**, or AgentScope is closed, the agent asks in the terminal as usual. Commands that look risky, like `rm -rf`, a force push or a piped install, take a second click unless you turn that off. Codex runs a changed hook only after you trust it again: after turning this on or off, open Codex, type `/hooks` and trust the AgentScope entries.
 
 ### Phone push
 
