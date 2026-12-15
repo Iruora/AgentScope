@@ -299,14 +299,44 @@ GitLab by design. The integration keeps it that way.
 
 ## 10. Control plane (v1.5)
 
-- **Local API** on the existing ingest server (same token): `GET /v1/factory/items`,
-  `POST /v1/factory/items`, `POST /v1/factory/items/{id}/run`,
-  `POST /v1/factory/decision`, `GET /v1/factory/events` (server-sent events).
-- **CLI** `agentscope factory <init|add|run|status|pause|resume|decide>`,
-  installed next to the shim; it talks to the local API, or runs one loop
-  in-process with `run --headless` when the app is not running.
-- **MCP server** `agentscope mcp` so an agent can read its item, report
-  progress, read lessons and submit to review.
+- **Local API** on the existing ingest server, behind the same per-launch
+  token (`x-agentscope-token`, from `ingest.json`):
+
+  | Route | Does |
+  | --- | --- |
+  | `GET /v1/factory/status` | Paused or not, item count per state |
+  | `GET /v1/factory/items?repo=&state=a,b` | Items, in queue order for one repo |
+  | `POST /v1/factory/items` | Add an app item: `{repo, title, body, kind, acceptance, labels}` |
+  | `GET /v1/factory/items/{id}` | The item, its history and its worktree |
+  | `POST /v1/factory/items/{id}/run` | Claim it and run its loop in the background |
+  | `POST /v1/factory/run` | Same for the next queued item of `{repo}` |
+  | `POST /v1/factory/items/{id}/requeue` | `needs_you` back to `queued` |
+  | `POST /v1/factory/items/{id}/close` | Close, with `{reason}` |
+  | `POST /v1/factory/decision` | Review gate: `{item, decision: approve\|changes\|reject, note, by, requeue}`; `changes` needs a note |
+  | `POST /v1/factory/pause`, `/resume` | Stop or restart starting loops; running loops finish |
+  | `GET /v1/factory/lessons?repo=` | The lessons a loop gets |
+  | `GET /v1/factory/events` | Server-sent events `item`, `loop`, `try` for every step |
+
+  Errors are `{"error": "..."}` with 400, 404 or 409 (wrong state, paused,
+  `max_parallel` reached, queue empty).
+- **CLI** `agentscope factory <init|add|status|list|show|run|decide|requeue|close|pause|resume|watch|lessons>`,
+  with `--repo` (default: the git repo around the current folder) and
+  `--json`. It talks to the app's API when the app is running; otherwise it
+  opens `factory.sqlite` itself, and `run` then runs the loop in the terminal
+  until it ends (`run --headless` forces that). `pause`, `resume` and `watch`
+  need the app. `init` writes the Careful `factory.yml`.
+- **MCP server** `agentscope mcp` (stdio). Tools: `factory_current_item` (the
+  loop's own item, found through `AGENTSCOPE_FACTORY_ITEM`, which the runner
+  sets for the harness), `factory_list_items`, `factory_get_item`,
+  `factory_add_item` (queue follow-up work) and `factory_lessons`. There is no
+  decision tool: the review gate is for people.
+- **Runner.** A run claims the item, opens its worktree on its branch (reusing
+  the branch when a reviewer sent the item back), and tries up to `max_tries`
+  times. Each new try's context says why the last one failed. It stops at the
+  time limit or the item budget, or when tries run out (`needs_you`). A
+  passing try is committed on the branch, and the item waits `in_review`.
+  Opening the PR or MR, the agent reviewer and merging come in Phase 2:
+  until then `approve` moves the item to `merging` and nothing more.
 
 ## 11. Security model
 

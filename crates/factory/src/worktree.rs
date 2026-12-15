@@ -54,6 +54,9 @@ pub struct Worktree {
 impl Worktree {
     /// Creates `branch` from `base` in a new worktree at `path`.
     pub fn create(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<Self, GitError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         git(
             repo,
             &[
@@ -65,6 +68,45 @@ impl Worktree {
                 base,
             ],
         )?;
+        Ok(Worktree {
+            repo: repo.into(),
+            path: path.into(),
+            branch: branch.into(),
+            base: base.into(),
+        })
+    }
+
+    /// Opens a worktree at `path` on `branch`, creating the branch from
+    /// `base` when it does not exist yet (a requeued item keeps its branch
+    /// and earlier work). A leftover worktree at `path` is removed first.
+    pub fn open(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<Self, GitError> {
+        if path.exists() {
+            let _ = git(
+                repo,
+                &["worktree", "remove", "--force", &path.to_string_lossy()],
+            );
+            if path.exists() {
+                std::fs::remove_dir_all(path)?;
+            }
+            git(repo, &["worktree", "prune"])?;
+        }
+        let exists = git(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .is_ok();
+        if !exists {
+            return Self::create(repo, path, branch, base);
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        git(repo, &["worktree", "add", &path.to_string_lossy(), branch])?;
         Ok(Worktree {
             repo: repo.into(),
             path: path.into(),

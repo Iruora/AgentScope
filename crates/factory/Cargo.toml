@@ -7,7 +7,9 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+axum = { workspace = true, features = ["query"] }
 chrono.workspace = true
+futures-util = { version = "0.3", default-features = false }
 getrandom.workspace = true
 globset = "0.4"
 regex = "1"
@@ -16,6 +18,10 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng = "0.10"
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }
 tempfile.workspace = true

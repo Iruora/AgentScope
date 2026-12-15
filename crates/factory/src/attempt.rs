@@ -118,16 +118,19 @@ pub enum AttemptError {
 
 /// Runs the harness in `worktree`, then judges the result. `changed_files`
 /// reads what changed once the harness has ended.
+#[allow(clippy::too_many_arguments)]
 pub fn attempt(
     cfg: &FactoryConfig,
     harness_kind: Harness,
     worktree: &Path,
     prompt: &str,
+    env: Vec<(String, String)>,
     limit: Duration,
     changed_files: impl FnOnce() -> Result<Vec<String>, crate::worktree::GitError>,
     mut on_event: impl FnMut(&LoopEvent),
 ) -> Result<TryReport, AttemptError> {
-    let spec = harness::launch(cfg, harness_kind, worktree, prompt);
+    let mut spec = harness::launch(cfg, harness_kind, worktree, prompt);
+    spec.env = env;
     let commands = CommandRules::new(&cfg.walls);
     let mut command_violations = Vec::new();
     let out: RunOutcome = run(&spec, limit, |ev| {

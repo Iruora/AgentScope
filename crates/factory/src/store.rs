@@ -178,6 +178,23 @@ impl FactoryStore {
         Ok(out)
     }
 
+    /// Items of every repo, newest change first, optionally only those in
+    /// `states`.
+    pub fn list_all(&self, states: &[ItemState]) -> Result<Vec<Item>, StoreError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLS} FROM factory_item ORDER BY updated_at DESC, id"
+        ))?;
+        let rows = stmt.query_map([], row_to_item)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let item = r??;
+            if states.is_empty() || states.contains(&item.state) {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+
     /// How many of `repo`'s items a loop holds right now.
     pub fn running_count(&self, repo: &str) -> Result<u32, StoreError> {
         Ok(self.conn.query_row(

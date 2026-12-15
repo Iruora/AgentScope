@@ -21,6 +21,8 @@ pub struct LaunchSpec {
     pub stdin: String,
     /// Codex writes its final message here (`-o`).
     pub last_message_file: Option<PathBuf>,
+    /// Extra environment, such as the item id for the MCP server.
+    pub env: Vec<(String, String)>,
 }
 
 /// Shell commands the harness may never run, as Claude Code `Bash(prefix:*)`
@@ -96,6 +98,7 @@ pub fn claude_code(cfg: &FactoryConfig, worktree: &Path, prompt: &str) -> Launch
         cwd: worktree.to_path_buf(),
         stdin: prompt.to_string(),
         last_message_file: None,
+        env: Vec::new(),
     }
 }
 
@@ -124,6 +127,7 @@ pub fn codex(cfg: &FactoryConfig, worktree: &Path, prompt: &str) -> LaunchSpec {
         cwd: worktree.to_path_buf(),
         stdin: prompt.to_string(),
         last_message_file: Some(last),
+        env: Vec::new(),
     }
 }
 

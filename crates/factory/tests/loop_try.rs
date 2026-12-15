@@ -103,6 +103,7 @@ fn run_try(cfg: &FactoryConfig, work: &str, tool: &str) -> agentscope_factory::a
         Harness::ClaudeCode,
         &wt.path,
         &prompt,
+        Vec::new(),
         Duration::from_secs(20),
         || wt.changed_files(),
         |_| events += 1,
