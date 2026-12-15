@@ -211,7 +211,7 @@ function IntegrationRow({
             {status}
           </div>
           {detection.configDir && <Code className="mt-1 inline-block max-w-full">{detection.configDir}</Code>}
-          {integration.canAnswer && hookStatus === "installed" && (
+          {integration.canAnswer && connected && (
             <label className="mt-2 flex items-center gap-2.5 text-[12px] text-ink-2">
               <Switch
                 checked={integration.answers}

@@ -73,6 +73,14 @@ impl Adapter for Codex {
         install::uninstall(self.home()?, dry_run)
     }
 
+    fn can_answer_approvals(&self) -> bool {
+        true
+    }
+
+    fn answers_approvals(&self) -> bool {
+        self.home().is_ok_and(install::answers)
+    }
+
     fn normalize_hook(&self, raw: &RawHookEvent) -> Vec<AgentEvent> {
         hooks::normalize(raw)
     }

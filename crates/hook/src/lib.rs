@@ -215,7 +215,8 @@ fn parse_decide_response(response: &[u8]) -> io::Result<Option<Decision>> {
 /// What to print for the harness. Only Claude Code takes answers so far.
 pub fn render_decision(harness: HarnessId, event: &str, decision: &Decision) -> Option<String> {
     match harness {
-        HarnessId::ClaudeCode if event == "PermissionRequest" => Some(
+        // Codex takes the same answer as Claude Code from a synchronous hook.
+        HarnessId::ClaudeCode | HarnessId::Codex if event == "PermissionRequest" => Some(
             serde_json::json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PermissionRequest",
@@ -429,20 +430,29 @@ mod tests {
     }
 
     #[test]
-    fn renders_claude_code_decisions_only() {
+    fn renders_claude_code_and_codex_decisions_only() {
         let deny = Decision::Deny {
             message: "Denied in AgentScope".into(),
         };
-        let out = render_decision(HarnessId::ClaudeCode, "PermissionRequest", &deny).unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&out).unwrap(),
-            serde_json::json!({ "hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": { "behavior": "deny", "message": "Denied in AgentScope" }
-            }})
+        for harness in [HarnessId::ClaudeCode, HarnessId::Codex] {
+            let out = render_decision(harness, "PermissionRequest", &deny).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+                serde_json::json!({ "hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest",
+                    "decision": { "behavior": "deny", "message": "Denied in AgentScope" }
+                }})
+            );
+            assert!(render_decision(harness, "PreToolUse", &deny).is_none());
+        }
+        let allow =
+            render_decision(HarnessId::Codex, "PermissionRequest", &Decision::Allow).unwrap();
+        assert!(
+            allow.contains(r#""decision":{"behavior":"allow"}"#),
+            "{allow}"
         );
-        assert!(render_decision(HarnessId::ClaudeCode, "PreToolUse", &deny).is_none());
-        assert!(render_decision(HarnessId::Codex, "PermissionRequest", &deny).is_none());
+        assert!(render_decision(HarnessId::CopilotCli, "PermissionRequest", &deny).is_none());
+        assert!(render_decision(HarnessId::Cursor, "PermissionRequest", &deny).is_none());
     }
 
     #[test]
