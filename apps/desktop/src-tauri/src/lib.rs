@@ -3,6 +3,7 @@ mod decide;
 mod diagnostics;
 mod engine;
 mod export;
+mod factory;
 mod files;
 mod focus;
 mod hotkey;
@@ -106,11 +107,28 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::set_label,
             commands::export_session,
             commands::set_widget,
+            factory::factory_repos,
+            factory::factory_pick_repo,
+            factory::factory_remove_repo,
+            factory::factory_init_repo,
+            factory::factory_status,
+            factory::factory_set_paused,
+            factory::factory_items,
+            factory::factory_item,
+            factory::factory_diff,
+            factory::factory_add,
+            factory::factory_run,
+            factory::factory_stop,
+            factory::factory_decide,
+            factory::factory_requeue,
+            factory::factory_close,
+            factory::factory_lessons,
         ])
         .events(collect_events![
             GraphChanged,
             OpenSession,
-            updater::UpdateAvailable
+            updater::UpdateAvailable,
+            factory::FactoryChanged
         ])
 }
 
@@ -210,6 +228,12 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(engine.clone());
     app.manage(decide::Decisions::default());
     app.manage(updater::PendingUpdate::default());
+    let factory_state = factory::FactoryState::open(&data_dir);
+    let factory = factory_state.factory.clone();
+    app.manage(factory_state);
+    if let Some(f) = &factory {
+        factory::spawn_forwarder(app.clone(), f.clone());
+    }
     app.manage(Runtime {
         settings: Mutex::new(settings),
         data_dir: data_dir.clone(),
@@ -228,27 +252,28 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     }
     publish(app, &engine, Outcome::changed());
 
-    spawn_ingest(app.clone(), engine.clone(), data_dir);
+    spawn_ingest(app.clone(), engine.clone(), data_dir, factory);
     spawn_transcript_watcher(app.clone(), engine.clone());
     spawn_sweeper(app.clone(), engine);
     updater::spawn_checker(app.clone());
     Ok(())
 }
 
-fn spawn_ingest(app: AppHandle, engine: Arc<Engine>, data_dir: PathBuf) {
+fn spawn_ingest(
+    app: AppHandle,
+    engine: Arc<Engine>,
+    data_dir: PathBuf,
+    factory: Option<Arc<agentscope_factory::Factory>>,
+) {
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = mpsc::channel(1024);
         let (decide_tx, decide_rx) = mpsc::channel(64);
         spawn_decide_loop(app.clone(), engine.clone(), decide_rx);
         // The factory API rides on the same server and token
         // (docs/FACTORY.md section 10). Without it the app still monitors.
-        let factory_api = match agentscope_factory::Factory::open(&data_dir) {
-            Ok(factory) => agentscope_factory::api::router(factory),
-            Err(err) => {
-                tracing::error!(%err, "factory store failed to open; factory API off");
-                axum::Router::new()
-            }
-        };
+        let factory_api = factory
+            .map(agentscope_factory::api::router)
+            .unwrap_or_default();
         // Start listening before draining so nothing new lands in the spool meanwhile.
         let _server = match IngestServer::start_with(&data_dir, tx, decide_tx, factory_api).await {
             Ok(server) => {

@@ -66,10 +66,36 @@ export const commands = {
 	exportSession: (sessionId: string, format: ExportFormat) => typedError<string | null, string>(__TAURI_INVOKE("export_session", { sessionId, format })),
 	/**  Shows or hides the mini widget and remembers it for the next launch. */
 	setWidget: (visible: boolean) => typedError<null, string>(__TAURI_INVOKE("set_widget", { visible })),
+	/**  The repos on the board, in the order they were added. */
+	factoryRepos: () => __TAURI_INVOKE<RepoInfo_Serialize[]>("factory_repos"),
+	/**  Asks for a folder and adds it to the board. `None` when cancelled. */
+	factoryPickRepo: () => typedError<RepoInfo_Serialize | null, string>(__TAURI_INVOKE("factory_pick_repo")),
+	/**  Takes a repo off the board. Its items stay in the store. */
+	factoryRemoveRepo: (path: string) => typedError<null, string>(__TAURI_INVOKE("factory_remove_repo", { path })),
+	/**  Writes the starter `.agentscope/factory.yml` into a repo. */
+	factoryInitRepo: (path: string) => typedError<RepoInfo_Serialize, string>(__TAURI_INVOKE("factory_init_repo", { path })),
+	factoryStatus: () => typedError<Status, string>(__TAURI_INVOKE("factory_status")),
+	factorySetPaused: (paused: boolean) => typedError<null, string>(__TAURI_INVOKE("factory_set_paused", { paused })),
+	/**
+	 *  Items of `repo`, or of every repo, in queue order. Closed items are left
+	 *  out unless `closed`.
+	 */
+	factoryItems: (repo: string | null, closed: boolean) => typedError<Item_Serialize[], string>(__TAURI_INVOKE("factory_items", { repo, closed })),
+	factoryItem: (id: string) => typedError<ItemDetail_Serialize, string>(__TAURI_INVOKE("factory_item", { id })),
+	factoryDiff: (id: string) => typedError<string, string>(__TAURI_INVOKE("factory_diff", { id })),
+	factoryAdd: (req: AddRequest_Deserialize) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_add", { req })),
+	/**  Starts a loop on `id`, or on the next queued item of `repo`. */
+	factoryRun: (id: string | null, repo: string | null) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_run", { id, repo })),
+	factoryStop: (id: string) => typedError<null, string>(__TAURI_INVOKE("factory_stop", { id })),
+	factoryDecide: (req: DecisionRequest_Deserialize) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_decide", { req })),
+	factoryRequeue: (id: string) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_requeue", { id })),
+	factoryClose: (id: string) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_close", { id })),
+	factoryLessons: (repo: string) => typedError<Lesson[], string>(__TAURI_INVOKE("factory_lessons", { repo })),
 };
 
 /** Events */
 export const events = {
+	factoryChanged: makeEvent<FactoryChanged_Serialize, FactoryChanged_Deserialize>("factory-changed"),
 	graphChanged: makeEvent<GraphChanged, GraphChanged>("graph-changed"),
 	openSession: makeEvent<OpenSession, OpenSession>("open-session"),
 	updateAvailable: makeEvent<UpdateAvailable, UpdateAvailable>("update-available"),
@@ -94,6 +120,31 @@ export type Activity_Serialize = {
 	/**  "Bash: npm test", "Edit src/app.ts" */
 	summary: string,
 	startedAt: string,
+};
+
+/**  What `agentscope factory add` and `POST /v1/factory/items` take. */
+export type AddRequest = AddRequest_Serialize | AddRequest_Deserialize;
+
+/**  What `agentscope factory add` and `POST /v1/factory/items` take. */
+export type AddRequest_Deserialize = {
+	repo?: string,
+	title?: string,
+	body?: string,
+	kind?: ItemKind | null,
+	acceptance?: string[],
+	labels?: string[],
+	link?: string | null,
+};
+
+/**  What `agentscope factory add` and `POST /v1/factory/items` take. */
+export type AddRequest_Serialize = {
+	repo: string,
+	title: string,
+	body: string,
+	kind: ItemKind | null,
+	acceptance: string[],
+	labels: string[],
+	link: string | null,
 };
 
 export type Agent = Agent_Serialize | Agent_Deserialize;
@@ -200,6 +251,26 @@ export type AppInfo_Serialize = {
 	harnesses: Detection_Serialize[],
 };
 
+export type CheckResult = CheckResult_Serialize | CheckResult_Deserialize;
+
+export type CheckResult_Deserialize = {
+	name: string,
+	passed: boolean,
+	exit_code?: number | null,
+	timed_out: boolean,
+	output_tail: string,
+	seconds: number | null,
+};
+
+export type CheckResult_Serialize = {
+	name: string,
+	passed: boolean,
+	exit_code: number | null,
+	timed_out: boolean,
+	output_tail: string,
+	seconds: number | null,
+};
+
 /**  Something about a live session worth a look, worked out from the graph. */
 export type Concern = Concern_Serialize | Concern_Deserialize;
 
@@ -244,6 +315,33 @@ export type Concern_Serialize = {
 };
 
 export type Confidence = "confirmed" | "inferred";
+
+export type DecisionKind = "approve" | "changes" | "reject";
+
+/**  A person's answer at the review gate (`POST /v1/factory/decision`). */
+export type DecisionRequest = DecisionRequest_Serialize | DecisionRequest_Deserialize;
+
+/**  A person's answer at the review gate (`POST /v1/factory/decision`). */
+export type DecisionRequest_Deserialize = {
+	item: ItemId,
+	decision: DecisionKind,
+	note?: string | null,
+	/**  Who decided, such as a name or "mergeflow". Defaults to "you". */
+	by?: string | null,
+	/**  For `reject`: send the item back to the queue instead of closing it. */
+	requeue?: boolean,
+};
+
+/**  A person's answer at the review gate (`POST /v1/factory/decision`). */
+export type DecisionRequest_Serialize = {
+	item: ItemId,
+	decision: DecisionKind,
+	note: string | null,
+	/**  Who decided, such as a name or "mergeflow". Defaults to "you". */
+	by: string | null,
+	/**  For `reject`: send the item back to the queue instead of closing it. */
+	requeue: boolean,
+};
 
 export type Detection = Detection_Serialize | Detection_Deserialize;
 
@@ -363,6 +461,28 @@ approvalId: string | null; resolution: Resolution } | { type: "waitingForInput" 
 export type EventSource = "hook" | "transcript" | "scan" | "process";
 
 export type ExportFormat = "markdown" | "json";
+
+/**
+ *  Emitted when an item changes or a loop does something. The board
+ *  refetches; loop steps are coalesced to a few per second.
+ */
+export type FactoryChanged = FactoryChanged_Serialize | FactoryChanged_Deserialize;
+
+/**
+ *  Emitted when an item changes or a loop does something. The board
+ *  refetches; loop steps are coalesced to a few per second.
+ */
+export type FactoryChanged_Deserialize = {
+	itemId?: string | null,
+};
+
+/**
+ *  Emitted when an item changes or a loop does something. The board
+ *  refetches; loop steps are coalesced to a few per second.
+ */
+export type FactoryChanged_Serialize = {
+	itemId: string | null,
+};
 
 export type FailureStreak = {
 	summary: string,
@@ -496,6 +616,208 @@ export type Integrations_Serialize = {
 	shimPath: string | null,
 };
 
+export type Item = Item_Serialize | Item_Deserialize;
+
+export type ItemDetail = ItemDetail_Serialize | ItemDetail_Deserialize;
+
+export type ItemDetail_Deserialize = {
+	item: Item_Deserialize,
+	history: StoredEvent_Deserialize[],
+	/**  Where the loop works, once it has started. */
+	worktree?: string | null,
+	/**  What a loop in this process did, if one ran since the app started. */
+	live?: LiveLoop_Deserialize | null,
+};
+
+export type ItemDetail_Serialize = {
+	item: Item_Serialize,
+	history: StoredEvent_Serialize[],
+	/**  Where the loop works, once it has started. */
+	worktree: string | null,
+	/**  What a loop in this process did, if one ran since the app started. */
+	live: LiveLoop_Serialize | null,
+};
+
+/**  Something that happened to an item. */
+export type ItemEvent = ItemEvent_Serialize | ItemEvent_Deserialize;
+
+/**  Something that happened to an item. */
+export type ItemEvent_Deserialize = 
+/**  A free loop took the item. */
+{ event: "claim"; by: string } | 
+/**  Branch and worktree exist; context is being built. */
+{ event: "build_context" } | 
+/**  The harness starts the first try. */
+{ event: "start_act" } | 
+/**  The harness ended its turn. */
+{ event: "act_done" } | 
+/**  Every command and criterion passed; the PR or MR is open. */
+{ event: "verify_passed"; review_url?: string | null } | 
+/**  A command or criterion failed. Retries while tries remain. */
+{ event: "verify_failed"; reason: string } | 
+/**
+ *  The agent reviewer found something at or above `send_back_on`.
+ *  Counts as a failed try.
+ */
+{ event: "send_back"; reason: string } | 
+/**  A person approved. */
+{ event: "approve"; note?: string | null; by: string } | 
+/**  A person asked for changes: the item goes back to the queue. */
+{ event: "request_changes"; note: string; by: string } | 
+/**  A person rejected: closed, or back to the queue when `requeue`. */
+{ event: "reject"; note?: string | null; by: string; requeue: boolean } | { event: "merge_succeeded" } | { event: "merge_failed"; reason: string } | 
+/**  Spend, time or tries ran out, or the loop was stuck twice. */
+{ event: "limit_hit"; reason: string } | 
+/**  Another loop touched the same files: run again later. */
+{ event: "conflict" } | 
+/**  The user sends a `needs_you` item back to the queue. */
+{ event: "requeue" } | 
+/**  Closed at the source, or by the user. */
+{ event: "close"; reason: string };
+
+/**  Something that happened to an item. */
+export type ItemEvent_Serialize = 
+/**  A free loop took the item. */
+{ event: "claim"; by: string } | 
+/**  Branch and worktree exist; context is being built. */
+{ event: "build_context" } | 
+/**  The harness starts the first try. */
+{ event: "start_act" } | 
+/**  The harness ended its turn. */
+{ event: "act_done" } | 
+/**  Every command and criterion passed; the PR or MR is open. */
+{ event: "verify_passed"; review_url: string | null } | 
+/**  A command or criterion failed. Retries while tries remain. */
+{ event: "verify_failed"; reason: string } | 
+/**
+ *  The agent reviewer found something at or above `send_back_on`.
+ *  Counts as a failed try.
+ */
+{ event: "send_back"; reason: string } | 
+/**  A person approved. */
+{ event: "approve"; note: string | null; by: string } | 
+/**  A person asked for changes: the item goes back to the queue. */
+{ event: "request_changes"; note: string; by: string } | 
+/**  A person rejected: closed, or back to the queue when `requeue`. */
+{ event: "reject"; note: string | null; by: string; requeue: boolean } | { event: "merge_succeeded" } | { event: "merge_failed"; reason: string } | 
+/**  Spend, time or tries ran out, or the loop was stuck twice. */
+{ event: "limit_hit"; reason: string } | 
+/**  Another loop touched the same files: run again later. */
+{ event: "conflict" } | 
+/**  The user sends a `needs_you` item back to the queue. */
+{ event: "requeue" } | 
+/**  Closed at the source, or by the user. */
+{ event: "close"; reason: string };
+
+/**  Sortable id: milliseconds since the epoch in hex, then 8 random hex digits. */
+export type ItemId = string;
+
+export type ItemKind = "bug" | "feature" | "ask" | "task";
+
+export type ItemState = "queued" | "claimed" | "context" | "acting" | "verifying" | "in_review" | "merging" | "shipped" | "needs_you" | "closed";
+
+export type Item_Deserialize = {
+	id: ItemId,
+	repo: string,
+	source: SourceKind,
+	source_ref: string,
+	title: string,
+	kind: ItemKind,
+	/**  Lower runs first (index in `queue.priority_labels`). */
+	priority: number,
+	body: string,
+	acceptance: string[],
+	labels: string[],
+	link?: string | null,
+	state: ItemState,
+	/**  Tries started so far, 0 before the first act. */
+	tries: number,
+	/**  The loop holding the item while it runs. */
+	claimed_by?: string | null,
+	created_at: string,
+	updated_at: string,
+};
+
+export type Item_Serialize = {
+	id: ItemId,
+	repo: string,
+	source: SourceKind,
+	source_ref: string,
+	title: string,
+	kind: ItemKind,
+	/**  Lower runs first (index in `queue.priority_labels`). */
+	priority: number,
+	body: string,
+	acceptance: string[],
+	labels: string[],
+	link: string | null,
+	state: ItemState,
+	/**  Tries started so far, 0 before the first act. */
+	tries: number,
+	/**  The loop holding the item while it runs. */
+	claimed_by: string | null,
+	created_at: string,
+	updated_at: string,
+};
+
+export type Lesson = {
+	/**  File name under `<brain.path>/lessons/`. */
+	file: string,
+	text: string,
+};
+
+/**
+ *  What a loop run by this process did, for the live view and review. Kept
+ *  in memory until the app restarts.
+ */
+export type LiveLoop = LiveLoop_Serialize | LiveLoop_Deserialize;
+
+/**
+ *  What a loop run by this process did, for the live view and review. Kept
+ *  in memory until the app restarts.
+ */
+export type LiveLoop_Deserialize = {
+	started_at: string,
+	/**  The latest steps, oldest first (tool calls, messages, finish). */
+	activity: LoopEvent_Deserialize[],
+	tries: TryRecord_Deserialize[],
+	spent_usd: number | null,
+	/**  A loop thread is working on it right now. */
+	running: boolean,
+};
+
+/**
+ *  What a loop run by this process did, for the live view and review. Kept
+ *  in memory until the app restarts.
+ */
+export type LiveLoop_Serialize = {
+	started_at: string,
+	/**  The latest steps, oldest first (tool calls, messages, finish). */
+	activity: LoopEvent_Serialize[],
+	tries: TryRecord_Serialize[],
+	spent_usd: number | null,
+	/**  A loop thread is working on it right now. */
+	running: boolean,
+};
+
+export type LoopEvent = LoopEvent_Serialize | LoopEvent_Deserialize;
+
+export type LoopEvent_Deserialize = { kind: "started"; session_id: string } | 
+/**  A tool call or command. `detail` is the command line for shells. */
+{ kind: "tool"; name: string; detail: string } | 
+/**  Text the agent wrote to the user. */
+{ kind: "message"; text: string } | { kind: "usage"; input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null; cost_usd?: number | null } | 
+/**  The harness ended its turn. `ok` is false when it reported an error. */
+{ kind: "finished"; ok: boolean; error?: string | null };
+
+export type LoopEvent_Serialize = { kind: "started"; session_id: string } | 
+/**  A tool call or command. `detail` is the command line for shells. */
+{ kind: "tool"; name: string; detail: string } | 
+/**  Text the agent wrote to the user. */
+{ kind: "message"; text: string } | { kind: "usage"; input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null; cost_usd: number | null } | 
+/**  The harness ended its turn. `ok` is false when it reported an error. */
+{ kind: "finished"; ok: boolean; error: string | null };
+
 /**  Emitted when the tray or a notification asks to show a session. */
 export type OpenSession = {
 	sessionId: string,
@@ -564,6 +886,63 @@ export type PushSettings_Serialize = {
 };
 
 export type Repo = Repo_Serialize | Repo_Deserialize;
+
+/**  The parts of a repo's `factory.yml` the app shows. */
+export type RepoConfig = RepoConfig_Serialize | RepoConfig_Deserialize;
+
+/**  The parts of a repo's `factory.yml` the app shows. */
+export type RepoConfig_Deserialize = {
+	harness: string,
+	model?: string | null,
+	max_parallel: number,
+	max_tries: number,
+	time_limit_minutes: number,
+	budget_usd_per_item: number | null,
+	daily_usd: number | null,
+	base_branch: string,
+	edit: string[],
+	deny: string[],
+	allow_network: boolean,
+	verify: string[],
+};
+
+/**  The parts of a repo's `factory.yml` the app shows. */
+export type RepoConfig_Serialize = {
+	harness: string,
+	model: string | null,
+	max_parallel: number,
+	max_tries: number,
+	time_limit_minutes: number,
+	budget_usd_per_item: number | null,
+	daily_usd: number | null,
+	base_branch: string,
+	edit: string[],
+	deny: string[],
+	allow_network: boolean,
+	verify: string[],
+};
+
+export type RepoInfo = RepoInfo_Serialize | RepoInfo_Deserialize;
+
+export type RepoInfo_Deserialize = {
+	/**  The repo key: the canonical path of its root. */
+	path: string,
+	name: string,
+	is_git: boolean,
+	config?: RepoConfig_Deserialize | null,
+	/**  Why `factory.yml` could not be read, when it exists but is wrong. */
+	config_error?: string | null,
+};
+
+export type RepoInfo_Serialize = {
+	/**  The repo key: the canonical path of its root. */
+	path: string,
+	name: string,
+	is_git: boolean,
+	config: RepoConfig_Serialize | null,
+	/**  Why `factory.yml` could not be read, when it exists but is wrong. */
+	config_error: string | null,
+};
 
 export type Repo_Deserialize = {
 	root: string,
@@ -749,6 +1128,39 @@ export type Snapshot_Serialize = {
 	concerns: Concern_Serialize[],
 };
 
+export type SourceKind = "app" | "github" | "gitlab" | "jira";
+
+export type Status = {
+	paused: boolean,
+	/**  Item count per state, over every repo. */
+	counts: Partial<{ [key in ItemState]: number }>,
+};
+
+/**  One recorded change of an item. */
+export type StoredEvent = StoredEvent_Serialize | StoredEvent_Deserialize;
+
+/**  One recorded change of an item. */
+export type StoredEvent_Deserialize = {
+	seq: number | null,
+	item_id: ItemId,
+	at: string,
+	from: ItemState,
+	to: ItemState,
+	tries: number,
+	event: ItemEvent_Deserialize,
+};
+
+/**  One recorded change of an item. */
+export type StoredEvent_Serialize = {
+	seq: number | null,
+	item_id: ItemId,
+	at: string,
+	from: ItemState,
+	to: ItemState,
+	tries: number,
+	event: ItemEvent_Serialize,
+};
+
 /**  Where the agent runs, for "Go to agent". Filled in by step 3. */
 export type TerminalRef = TerminalRef_Serialize | TerminalRef_Deserialize;
 
@@ -782,6 +1194,52 @@ export type Tokens_Serialize = {
 	input: number | null,
 	output: number | null,
 	cached: number | null,
+};
+
+export type TryRecord = TryRecord_Serialize | TryRecord_Deserialize;
+
+export type TryRecord_Deserialize = {
+	number: number,
+	report: TryReport_Deserialize,
+};
+
+export type TryRecord_Serialize = {
+	number: number,
+	report: TryReport_Serialize,
+};
+
+export type TryReport = TryReport_Serialize | TryReport_Deserialize;
+
+export type TryReport_Deserialize = {
+	harness_ok: boolean,
+	timed_out: boolean,
+	/**  A person stopped the loop. */
+	cancelled: boolean,
+	cost_usd: number | null,
+	changed_files: string[],
+	path_violations: string[],
+	command_violations: string[],
+	checks: CheckResult_Deserialize[],
+	passed: boolean,
+	/**  Why the try failed, written for the next try's context. */
+	reason?: string | null,
+	last_message?: string | null,
+};
+
+export type TryReport_Serialize = {
+	harness_ok: boolean,
+	timed_out: boolean,
+	/**  A person stopped the loop. */
+	cancelled: boolean,
+	cost_usd: number | null,
+	changed_files: string[],
+	path_violations: string[],
+	command_violations: string[],
+	checks: CheckResult_Serialize[],
+	passed: boolean,
+	/**  Why the try failed, written for the next try's context. */
+	reason: string | null,
+	last_message: string | null,
 };
 
 /**  Emitted when a background check finds a new version. */

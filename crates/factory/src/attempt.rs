@@ -6,6 +6,7 @@
 //! command passed.
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -91,10 +92,13 @@ pub fn build_prompt(
     p
 }
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TryReport {
     pub harness_ok: bool,
     pub timed_out: bool,
+    /// A person stopped the loop.
+    pub cancelled: bool,
     pub cost_usd: f64,
     pub changed_files: Vec<String>,
     pub path_violations: Vec<String>,
@@ -116,24 +120,40 @@ pub enum AttemptError {
     Walls(#[from] globset::Error),
 }
 
-/// Runs the harness in `worktree`, then judges the result. `changed_files`
+/// One try's inputs.
+pub struct TryInput<'a> {
+    pub cfg: &'a FactoryConfig,
+    pub harness: Harness,
+    pub worktree: &'a Path,
+    pub prompt: &'a str,
+    /// Extra environment for the harness.
+    pub env: Vec<(String, String)>,
+    pub limit: Duration,
+    /// Set to stop the try at once.
+    pub cancel: Option<&'a AtomicBool>,
+}
+
+/// Runs the harness in the worktree, then judges the result. `changed_files`
 /// reads what changed once the harness has ended.
-#[allow(clippy::too_many_arguments)]
 pub fn attempt(
-    cfg: &FactoryConfig,
-    harness_kind: Harness,
-    worktree: &Path,
-    prompt: &str,
-    env: Vec<(String, String)>,
-    limit: Duration,
+    input: TryInput<'_>,
     changed_files: impl FnOnce() -> Result<Vec<String>, crate::worktree::GitError>,
     mut on_event: impl FnMut(&LoopEvent),
 ) -> Result<TryReport, AttemptError> {
+    let TryInput {
+        cfg,
+        harness: harness_kind,
+        worktree,
+        prompt,
+        env,
+        limit,
+        cancel,
+    } = input;
     let mut spec = harness::launch(cfg, harness_kind, worktree, prompt);
     spec.env = env;
     let commands = CommandRules::new(&cfg.walls);
     let mut command_violations = Vec::new();
-    let out: RunOutcome = run(&spec, limit, |ev| {
+    let out: RunOutcome = run(&spec, limit, cancel, |ev| {
         if let LoopEvent::Tool { name, detail } = ev {
             if matches!(name.as_str(), "Bash" | "shell") {
                 if let Some(why) = commands.check(detail) {
@@ -154,6 +174,7 @@ pub fn attempt(
     let mut report = TryReport {
         harness_ok: out.ok(),
         timed_out: out.timed_out,
+        cancelled: out.cancelled,
         cost_usd: out.cost_usd,
         changed_files: changed,
         path_violations,
@@ -163,7 +184,9 @@ pub fn attempt(
         reason: None,
         last_message: out.last_message.clone(),
     };
-    report.reason = if out.timed_out {
+    report.reason = if out.cancelled {
+        Some("stopped by you".into())
+    } else if out.timed_out {
         Some(format!(
             "the harness ran past the {} minute limit",
             limit.as_secs() / 60

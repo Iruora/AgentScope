@@ -62,8 +62,10 @@ const MIGRATIONS: &[&str] = &[r#"
 "#];
 
 /// One recorded change of an item.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StoredEvent {
+    #[cfg_attr(feature = "specta", specta(type = f64))]
     pub seq: i64,
     pub item_id: ItemId,
     pub at: DateTime<Utc>,

@@ -8,6 +8,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LoopEvent {
@@ -24,8 +25,11 @@ pub enum LoopEvent {
         text: String,
     },
     Usage {
+        #[cfg_attr(feature = "specta", specta(type = f64))]
         input_tokens: u64,
+        #[cfg_attr(feature = "specta", specta(type = f64))]
         output_tokens: u64,
+        #[cfg_attr(feature = "specta", specta(type = f64))]
         cached_tokens: u64,
         cost_usd: Option<f64>,
     },

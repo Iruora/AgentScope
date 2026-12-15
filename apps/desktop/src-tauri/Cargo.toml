@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 agentscope-adapters.workspace = true
 agentscope-core.workspace = true
-agentscope-factory.workspace = true
+agentscope-factory = { workspace = true, features = ["specta"] }
 agentscope-protocol.workspace = true
 axum.workspace = true
 chrono.workspace = true

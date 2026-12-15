@@ -311,6 +311,8 @@ GitLab by design. The integration keeps it that way.
   | `POST /v1/factory/items/{id}/run` | Claim it and run its loop in the background |
   | `POST /v1/factory/run` | Same for the next queued item of `{repo}` |
   | `POST /v1/factory/items/{id}/requeue` | `needs_you` back to `queued` |
+  | `POST /v1/factory/items/{id}/stop` | Stop its running loop; the item then needs you |
+  | `GET /v1/factory/items/{id}/diff` | The branch's change against the base, as a unified diff |
   | `POST /v1/factory/items/{id}/close` | Close, with `{reason}` |
   | `POST /v1/factory/decision` | Review gate: `{item, decision: approve\|changes\|reject, note, by, requeue}`; `changes` needs a note |
   | `POST /v1/factory/pause`, `/resume` | Stop or restart starting loops; running loops finish |

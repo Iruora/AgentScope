@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,8 @@ use crate::stream::{parse_claude_line, parse_codex_line, LoopEvent};
 pub struct RunOutcome {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
+    /// Stopped through `cancel` (a person pressed Stop).
+    pub cancelled: bool,
     /// From the harness's own `Finished` event; false if it sent none.
     pub finished_ok: bool,
     pub error: Option<String>,
@@ -26,7 +29,7 @@ pub struct RunOutcome {
 
 impl RunOutcome {
     pub fn ok(&self) -> bool {
-        !self.timed_out && self.exit_code == Some(0) && self.finished_ok
+        !self.timed_out && !self.cancelled && self.exit_code == Some(0) && self.finished_ok
     }
 }
 
@@ -44,6 +47,7 @@ const STDERR_TAIL_BYTES: usize = 8 * 1024;
 pub fn run(
     spec: &LaunchSpec,
     limit: Duration,
+    cancel: Option<&AtomicBool>,
     mut on_event: impl FnMut(&LoopEvent),
 ) -> Result<RunOutcome, RunError> {
     let mut command = Command::new(&spec.program);
@@ -90,6 +94,7 @@ pub fn run(
     let mut out = RunOutcome {
         exit_code: None,
         timed_out: false,
+        cancelled: false,
         finished_ok: false,
         error: None,
         cost_usd: 0.0,
@@ -125,6 +130,11 @@ pub fn run(
             Ok(line) => handle(&line, &mut out),
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            out.cancelled = true;
+            crate::proc::kill_tree(&mut child);
+            break;
         }
         if Instant::now() >= deadline {
             out.timed_out = true;

@@ -14,6 +14,7 @@ use crate::config::VerifyCommand;
 /// Lines of output kept for the next try.
 pub const TAIL_LINES: usize = 200;
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CheckResult {
     pub name: String,

@@ -1,0 +1,324 @@
+//! The software factory in the app (docs/FACTORY.md): the repos the user
+//! added, and commands for the Factory board. The same `Factory` also
+//! serves the local API, so the CLI and the board see one queue.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use agentscope_factory::runner::Progress;
+use agentscope_factory::service::{
+    self, AddRequest, DecisionRequest, ItemDetail, RepoInfo, Status,
+};
+use agentscope_factory::{Factory, Item, ItemId, ItemState};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, Manager, State};
+use tauri_specta::Event;
+
+/// The factory, if its store opened.
+pub struct FactoryState {
+    pub factory: Option<Arc<Factory>>,
+    repos_file: PathBuf,
+    repos: Mutex<Vec<String>>,
+}
+
+impl FactoryState {
+    pub fn open(data_dir: &Path) -> Self {
+        let factory = match Factory::open(data_dir) {
+            Ok(f) => Some(f),
+            Err(err) => {
+                tracing::error!(%err, "factory store failed to open");
+                None
+            }
+        };
+        let repos_file = data_dir.join("factory-repos.json");
+        let repos = std::fs::read(&repos_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        FactoryState {
+            factory,
+            repos_file,
+            repos: Mutex::new(repos),
+        }
+    }
+
+    fn get(&self) -> Result<&Arc<Factory>, String> {
+        self.factory.as_ref().ok_or_else(|| {
+            "The factory store could not be opened. See Settings → Diagnostics.".into()
+        })
+    }
+
+    fn save_repos(&self, repos: &[String]) -> Result<(), String> {
+        let body = serde_json::to_vec_pretty(repos).map_err(|e| e.to_string())?;
+        let tmp = self.repos_file.with_extension("json.tmp");
+        std::fs::write(&tmp, body)
+            .and_then(|_| std::fs::rename(&tmp, &self.repos_file))
+            .map_err(|e| format!("Could not save the repo list: {e}"))
+    }
+}
+
+/// Emitted when an item changes or a loop does something. The board
+/// refetches; loop steps are coalesced to a few per second.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryChanged {
+    pub item_id: Option<String>,
+}
+
+/// Forwards the factory's progress to the UI.
+pub fn spawn_forwarder(app: AppHandle, factory: Arc<Factory>) {
+    tauri::async_runtime::spawn(async move {
+        let mut rx = factory.subscribe();
+        let mut last_loop = Instant::now() - Duration::from_secs(1);
+        loop {
+            let p = match rx.recv().await {
+                Ok(p) => p,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            };
+            let item_id = match &p {
+                Progress::Item { item } => Some(item.id.0.clone()),
+                Progress::Loop { item_id, .. } => {
+                    if last_loop.elapsed() < Duration::from_millis(300) {
+                        continue;
+                    }
+                    last_loop = Instant::now();
+                    Some(item_id.0.clone())
+                }
+                Progress::Try { item_id, .. } => Some(item_id.0.clone()),
+            };
+            let _ = FactoryChanged { item_id }.emit(&app);
+        }
+    });
+}
+
+fn emit(app: &AppHandle, item_id: Option<&ItemId>) {
+    let _ = FactoryChanged {
+        item_id: item_id.map(|i| i.0.clone()),
+    }
+    .emit(app);
+}
+
+/// The repos on the board, in the order they were added.
+#[tauri::command]
+#[specta::specta]
+pub fn factory_repos(state: State<'_, FactoryState>) -> Vec<RepoInfo> {
+    let repos = state
+        .repos
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    repos
+        .iter()
+        .map(|r| service::repo_info(Path::new(r)))
+        .collect()
+}
+
+/// Asks for a folder and adds it to the board. `None` when cancelled.
+#[tauri::command]
+#[specta::specta]
+pub async fn factory_pick_repo(app: AppHandle) -> Result<Option<RepoInfo>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let dialog = app.dialog().file().set_title("Add a repo to the factory");
+    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder())
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(path) = picked else { return Ok(None) };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    let state = app.state::<FactoryState>();
+    add_repo(&state, &path).map(Some)
+}
+
+fn add_repo(state: &FactoryState, path: &Path) -> Result<RepoInfo, String> {
+    let info = service::repo_info(path);
+    if !info.is_git {
+        return Err(format!(
+            "{} is not the top folder of a git repo. Pick the folder that holds .git.",
+            path.display()
+        ));
+    }
+    let mut repos = state.repos.lock().unwrap_or_else(|e| e.into_inner());
+    if !repos.contains(&info.path) {
+        repos.push(info.path.clone());
+        state.save_repos(&repos)?;
+    }
+    Ok(info)
+}
+
+/// Takes a repo off the board. Its items stay in the store.
+#[tauri::command]
+#[specta::specta]
+pub fn factory_remove_repo(state: State<'_, FactoryState>, path: String) -> Result<(), String> {
+    let mut repos = state.repos.lock().unwrap_or_else(|e| e.into_inner());
+    repos.retain(|r| r != &path);
+    state.save_repos(&repos)
+}
+
+/// Writes the starter `.agentscope/factory.yml` into a repo.
+#[tauri::command]
+#[specta::specta]
+pub fn factory_init_repo(path: String) -> Result<RepoInfo, String> {
+    service::init_repo(Path::new(&path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_status(state: State<'_, FactoryState>) -> Result<Status, String> {
+    state.get()?.status().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_set_paused(
+    app: AppHandle,
+    state: State<'_, FactoryState>,
+    paused: bool,
+) -> Result<(), String> {
+    state.get()?.set_paused(paused);
+    emit(&app, None);
+    Ok(())
+}
+
+/// Items of `repo`, or of every repo, in queue order. Closed items are left
+/// out unless `closed`.
+#[tauri::command]
+#[specta::specta]
+pub fn factory_items(
+    state: State<'_, FactoryState>,
+    repo: Option<String>,
+    closed: bool,
+) -> Result<Vec<Item>, String> {
+    let items = state
+        .get()?
+        .list(repo.as_deref().map(Path::new), &[])
+        .map_err(|e| e.to_string())?;
+    Ok(items
+        .into_iter()
+        .filter(|i| closed || i.state != ItemState::Closed)
+        .collect())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_item(state: State<'_, FactoryState>, id: String) -> Result<ItemDetail, String> {
+    state.get()?.get(&ItemId(id)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_diff(state: State<'_, FactoryState>, id: String) -> Result<String, String> {
+    state.get()?.diff(&ItemId(id)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_add(
+    app: AppHandle,
+    state: State<'_, FactoryState>,
+    req: AddRequest,
+) -> Result<Item, String> {
+    let item = state.get()?.add(req).map_err(|e| e.to_string())?;
+    emit(&app, Some(&item.id));
+    Ok(item)
+}
+
+/// Starts a loop on `id`, or on the next queued item of `repo`.
+#[tauri::command]
+#[specta::specta]
+pub fn factory_run(
+    app: AppHandle,
+    state: State<'_, FactoryState>,
+    id: Option<String>,
+    repo: Option<String>,
+) -> Result<Item, String> {
+    let id = id.map(ItemId);
+    let item = state
+        .get()?
+        .start(id.as_ref(), repo.as_deref().map(Path::new))
+        .map_err(|e| e.to_string())?;
+    emit(&app, Some(&item.id));
+    Ok(item)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_stop(state: State<'_, FactoryState>, id: String) -> Result<(), String> {
+    state.get()?.stop(&ItemId(id)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_decide(
+    app: AppHandle,
+    state: State<'_, FactoryState>,
+    req: DecisionRequest,
+) -> Result<Item, String> {
+    let item = state.get()?.decide(req).map_err(|e| e.to_string())?;
+    emit(&app, Some(&item.id));
+    Ok(item)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_requeue(
+    app: AppHandle,
+    state: State<'_, FactoryState>,
+    id: String,
+) -> Result<Item, String> {
+    let item = state
+        .get()?
+        .requeue(&ItemId(id))
+        .map_err(|e| e.to_string())?;
+    emit(&app, Some(&item.id));
+    Ok(item)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_close(
+    app: AppHandle,
+    state: State<'_, FactoryState>,
+    id: String,
+) -> Result<Item, String> {
+    let item = state
+        .get()?
+        .close(&ItemId(id), "closed by you".into())
+        .map_err(|e| e.to_string())?;
+    emit(&app, Some(&item.id));
+    Ok(item)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_lessons(
+    state: State<'_, FactoryState>,
+    repo: String,
+) -> Result<Vec<agentscope_factory::lessons::Lesson>, String> {
+    state
+        .get()?
+        .lessons(Path::new(&repo))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repos_persist_and_must_be_git() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let state = FactoryState::open(data.path());
+        assert!(add_repo(&state, repo.path())
+            .unwrap_err()
+            .contains("not the top folder"));
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        let info = add_repo(&state, repo.path()).unwrap();
+        assert!(info.config.is_none());
+        add_repo(&state, repo.path()).unwrap();
+        let again = FactoryState::open(data.path());
+        assert_eq!(*again.repos.lock().unwrap(), vec![info.path]);
+    }
+}

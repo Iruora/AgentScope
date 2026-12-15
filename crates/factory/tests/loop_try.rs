@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use agentscope_factory::attempt::{attempt, build_prompt};
+use agentscope_factory::attempt::{attempt, build_prompt, TryInput};
 use agentscope_factory::config::Harness;
 use agentscope_factory::harness::CLAUDE_BIN_ENV;
 use agentscope_factory::item::{Item, ItemId, ItemKind, SourceKind};
@@ -99,12 +99,15 @@ fn run_try(cfg: &FactoryConfig, work: &str, tool: &str) -> agentscope_factory::a
     let prompt = build_prompt(&item(), &["Keep it short".into()], &[], cfg);
     let mut events = 0;
     let report = attempt(
-        cfg,
-        Harness::ClaudeCode,
-        &wt.path,
-        &prompt,
-        Vec::new(),
-        Duration::from_secs(20),
+        TryInput {
+            cfg,
+            harness: Harness::ClaudeCode,
+            worktree: &wt.path,
+            prompt: &prompt,
+            env: Vec::new(),
+            limit: Duration::from_secs(20),
+            cancel: None,
+        },
         || wt.changed_files(),
         |_| events += 1,
     )
