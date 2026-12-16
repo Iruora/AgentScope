@@ -178,6 +178,9 @@ fn request(settings: &PushSettings, msg: &PushMessage) -> Option<Request> {
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         // Fails only when another thread installed one first, which is fine.
+        // ring lacks post-quantum key exchange (deprecated in rustls 0.23.48),
+        // but the app builds rustls with ring only.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     reqwest::Client::builder()

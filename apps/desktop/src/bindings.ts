@@ -91,6 +91,16 @@ export const commands = {
 	factoryRequeue: (id: string) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_requeue", { id })),
 	factoryClose: (id: string) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_close", { id })),
 	factoryLessons: (repo: string) => typedError<Lesson[], string>(__TAURI_INVOKE("factory_lessons", { repo })),
+	/**  Reads the repo's GitHub and Jira sources now. */
+	factorySync: (repo: string) => typedError<SyncReport_Serialize, string>(__TAURI_INVOKE("factory_sync", { repo })),
+	/**  The last sync of each repo since the app started. */
+	factorySyncs: () => __TAURI_INVOKE<SyncReport_Serialize[]>("factory_syncs"),
+	factorySourceLogins: () => __TAURI_INVOKE<SourceLoginsView>("factory_source_logins"),
+	/**  Saves a GitHub token in the keychain; an empty token forgets it. */
+	factorySetGithubToken: (token: string) => typedError<null, string>(__TAURI_INVOKE("factory_set_github_token", { token })),
+	/**  Checks a Jira Cloud login, then saves it (token in the keychain). */
+	factorySetJiraLogin: (site: string, email: string, token: string) => typedError<string, string>(__TAURI_INVOKE("factory_set_jira_login", { site, email, token })),
+	factoryRemoveJiraLogin: (site: string) => typedError<null, string>(__TAURI_INVOKE("factory_remove_jira_login", { site })),
 };
 
 /** Events */
@@ -760,6 +770,11 @@ export type Item_Serialize = {
 	updated_at: string,
 };
 
+export type JiraSite = {
+	site: string,
+	email: string,
+};
+
 export type Lesson = {
 	/**  File name under `<brain.path>/lessons/`. */
 	file: string,
@@ -904,6 +919,9 @@ export type RepoConfig_Deserialize = {
 	deny: string[],
 	allow_network: boolean,
 	verify: string[],
+	/**  Where work comes from, for people: "App", "GitHub issues labelled factory". */
+	sources: string[],
+	poll_minutes: number,
 };
 
 /**  The parts of a repo's `factory.yml` the app shows. */
@@ -920,6 +938,9 @@ export type RepoConfig_Serialize = {
 	deny: string[],
 	allow_network: boolean,
 	verify: string[],
+	/**  Where work comes from, for people: "App", "GitHub issues labelled factory". */
+	sources: string[],
+	poll_minutes: number,
 };
 
 export type RepoInfo = RepoInfo_Serialize | RepoInfo_Deserialize;
@@ -1130,6 +1151,42 @@ export type Snapshot_Serialize = {
 
 export type SourceKind = "app" | "github" | "gitlab" | "jira";
 
+/**  What Settings shows. Never holds a token. */
+export type SourceLoginsView = {
+	/**  A GitHub token is saved in the keychain. */
+	githubToken: boolean,
+	/**  The `gh` CLI is signed in (used when no token is saved). */
+	githubCli: boolean,
+	jira: JiraSite[],
+};
+
+/**  What one source did in a sync. */
+export type SourceSync = SourceSync_Serialize | SourceSync_Deserialize;
+
+/**  What one source did in a sync. */
+export type SourceSync_Deserialize = {
+	source: SourceKind,
+	/**  Where it read from, for people: `Iruora/app issues labelled factory`. */
+	name: string,
+	added: number,
+	updated: number,
+	/**  Queued items whose issue was closed or lost its label. */
+	closed: number,
+	error?: string | null,
+};
+
+/**  What one source did in a sync. */
+export type SourceSync_Serialize = {
+	source: SourceKind,
+	/**  Where it read from, for people: `Iruora/app issues labelled factory`. */
+	name: string,
+	added: number,
+	updated: number,
+	/**  Queued items whose issue was closed or lost its label. */
+	closed: number,
+	error: string | null,
+};
+
 export type Status = {
 	paused: boolean,
 	/**  Item count per state, over every repo. */
@@ -1159,6 +1216,23 @@ export type StoredEvent_Serialize = {
 	to: ItemState,
 	tries: number,
 	event: ItemEvent_Serialize,
+};
+
+/**  The last sync of one repo. */
+export type SyncReport = SyncReport_Serialize | SyncReport_Deserialize;
+
+/**  The last sync of one repo. */
+export type SyncReport_Deserialize = {
+	repo: string,
+	at: string,
+	sources: SourceSync_Deserialize[],
+};
+
+/**  The last sync of one repo. */
+export type SyncReport_Serialize = {
+	repo: string,
+	at: string,
+	sources: SourceSync_Serialize[],
 };
 
 /**  Where the agent runs, for "Go to agent". Filled in by step 3. */

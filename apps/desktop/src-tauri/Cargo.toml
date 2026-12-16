@@ -20,6 +20,7 @@ agentscope-factory = { workspace = true, features = ["specta"] }
 agentscope-protocol.workspace = true
 axum.workspace = true
 chrono.workspace = true
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 notify = "8"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "form"] }

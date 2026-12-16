@@ -15,6 +15,7 @@ pub mod proc;
 pub mod run;
 pub mod runner;
 pub mod service;
+pub mod sources;
 pub mod store;
 pub mod stream;
 pub mod verify;

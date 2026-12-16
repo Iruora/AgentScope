@@ -152,6 +152,46 @@ impl FactoryStore {
         self.get(&id)
     }
 
+    /// Adds an item from a polled source, or refreshes the copy already
+    /// here while it is still queued (the issue may have been edited). An
+    /// item that is running or done keeps what it started with.
+    pub fn upsert(
+        &mut self,
+        repo: &str,
+        new: NewItem,
+        priority: u32,
+    ) -> Result<(Item, bool), StoreError> {
+        let existing: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM factory_item WHERE repo = ?1 AND source = ?2 AND source_ref = ?3",
+                params![repo, new.source.as_str(), new.source_ref],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = existing else {
+            return Ok((self.add(repo, new, priority)?, true));
+        };
+        self.conn.execute(
+            "UPDATE factory_item SET title = ?2, kind = ?3, priority = ?4, body = ?5, acceptance = ?6,
+             labels = ?7, link = ?8
+             WHERE id = ?1 AND state = 'queued'
+               AND (title, kind, priority, body, acceptance, labels, IFNULL(link, ''))
+                   IS NOT (?2, ?3, ?4, ?5, ?6, ?7, IFNULL(?8, ''))",
+            params![
+                id,
+                new.title,
+                new.kind.as_str(),
+                priority,
+                new.body,
+                json(&new.acceptance),
+                json(&new.labels),
+                new.link,
+            ],
+        )?;
+        Ok((self.get(&ItemId(id))?, false))
+    }
+
     pub fn get(&self, id: &ItemId) -> Result<Item, StoreError> {
         self.conn
             .query_row(

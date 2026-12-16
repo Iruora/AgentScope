@@ -280,6 +280,21 @@ impl Backend {
     }
 }
 
+impl Backend {
+    /// Reads the repo's GitHub and Jira sources now. Through the app it uses
+    /// the logins saved there; locally, `GITHUB_TOKEN`, `gh` and `JIRA_*`.
+    pub fn sync(&self, repo: &Path) -> Res {
+        match self {
+            Backend::App(c) => c.call(
+                "POST",
+                "/v1/factory/sync",
+                Some(json!({ "repo": repo.to_string_lossy() })),
+            ),
+            Backend::Local(f) => enc(f.sync_now(repo)),
+        }
+    }
+}
+
 /// The git repo around `dir`, or `dir` itself.
 pub fn repo_root(dir: &Path) -> PathBuf {
     std::process::Command::new("git")

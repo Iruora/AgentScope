@@ -6,6 +6,7 @@ import {
   FolderPlus,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   TriangleAlert,
   X,
@@ -32,27 +33,30 @@ import {
   isRunning,
   itemRef,
   kindTones,
+  sourceNames,
   stages,
   stateLabels,
   useAddWork,
   useFactoryItems,
   useFactoryRepos,
   useFactoryStatus,
+  useFactorySyncs,
   useInitRepo,
   usePickRepo,
   useRunItem,
   useSetPaused,
+  useSyncRepo,
   type Column,
   type StageStatus,
 } from "../lib/factory";
 import { basename, elapsed } from "../lib/format";
-import type { FactoryItem, ItemKind, RepoInfo } from "../lib/types";
+import type { FactoryItem, ItemKind, RepoInfo, SyncReport } from "../lib/types";
 import { useNow } from "../lib/useNow";
 
 const columns: Column[] = ["queue", "loops", "review", "shipped"];
 
 /** The factory board: work flows from the queue through loops to review and out. */
-export function Factory({ onOpen }: { onOpen: (id: string) => void }) {
+export function Factory({ onOpen, onSettings }: { onOpen: (id: string) => void; onSettings: () => void }) {
   const repos = useFactoryRepos();
   const status = useFactoryStatus();
   const [repo, setRepo] = useState<string | null>(null);
@@ -138,6 +142,8 @@ export function Factory({ onOpen }: { onOpen: (id: string) => void }) {
       {unset.map((r) => (
         <SetUpNotice key={r.path} repo={r} />
       ))}
+
+      <Sources repos={shown.filter((r) => r.config)} onSettings={onSettings} />
 
       <div className="grid grid-cols-4 gap-3">
         <Kpi label="In queue" value={byColumn.queue.length} tone="neutral" />
@@ -317,6 +323,83 @@ function SetUpNotice({ repo }: { repo: RepoInfo }) {
   );
 }
 
+/** Where each repo's work comes from, when it last synced, and Sync now. */
+function Sources({ repos, onSettings }: { repos: RepoInfo[]; onSettings: () => void }) {
+  const syncs = useFactorySyncs();
+  const sync = useSyncRepo();
+  const now = useNow(15_000);
+  const external = repos.filter((r) => r.config!.sources.some((s) => s !== "App"));
+  if (repos.length === 0) return null;
+  if (external.length === 0) {
+    return (
+      <p className="text-[11.5px] text-subtle">
+        Work comes from the app only. To take GitHub issues or Jira tickets too, add them under{" "}
+        <code className="font-mono">queue.sources</code> in <code className="font-mono">.agentscope/factory.yml</code>.
+      </p>
+    );
+  }
+  const last = new Map<string, SyncReport>((syncs.data ?? []).map((r) => [r.repo, r]));
+  return (
+    <Card className="flex flex-col divide-y divide-line-soft">
+      {external.map((repo) => {
+        const report = last.get(repo.path);
+        const syncing = sync.isPending && sync.variables === repo.path;
+        const failed = report?.sources.filter((s) => s.error) ?? [];
+        return (
+          <div key={repo.path} className="flex items-start gap-3 px-4 py-2.5">
+            <FolderGit2 size={14} className="mt-0.5 shrink-0 text-muted" aria-hidden />
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
+                <b className="text-ink">{repo.name}</b>
+                {repo.config!.sources
+                  .filter((s) => s !== "App")
+                  .map((name) => {
+                    const line = report?.sources.find((s) => s.name === name);
+                    const tone = !line ? "neutral" : line.error ? "danger" : "work";
+                    return (
+                      <Pill key={name} tone={tone} icon={line?.error ? TriangleAlert : undefined}>
+                        {name}
+                        {line && !line.error && line.added > 0 ? ` · ${line.added} new` : ""}
+                      </Pill>
+                    );
+                  })}
+                <span className="text-[11px] text-subtle">
+                  {report ? `Synced ${elapsed(report.at, now)} ago` : `Checks every ${repo.config!.poll_minutes} min`}
+                </span>
+              </p>
+              {failed.map((s) => (
+                <p key={s.name} className="mt-1 text-[11.5px] text-danger-text">
+                  {s.name}: {s.error}
+                  {/Settings|401|login/.test(s.error ?? "") && (
+                    <>
+                      {" "}
+                      <button type="button" onClick={onSettings} className="font-semibold underline">
+                        Open Settings
+                      </button>
+                    </>
+                  )}
+                </p>
+              ))}
+              {sync.isError && sync.variables === repo.path && (
+                <p className="mt-1 text-[11.5px] text-danger-text">{sync.error.message}</p>
+              )}
+            </div>
+            <Button
+              size="sm"
+              icon={RefreshCw}
+              disabled={syncing}
+              className={syncing ? "[&_svg]:animate-spin" : ""}
+              onClick={() => sync.mutate(repo.path)}
+            >
+              Sync now
+            </Button>
+          </div>
+        );
+      })}
+    </Card>
+  );
+}
+
 function Kpi({
   label,
   value,
@@ -376,7 +459,8 @@ function ItemCard({
     >
       <div className="flex items-center gap-1.5">
         <Pill tone={kindTones[item.kind]}>{item.kind}</Pill>
-        <span className="truncate font-mono text-[10px] text-subtle">
+        <span className="truncate font-mono text-[10px] text-subtle" title={`${sourceNames[item.source]} ${item.source_ref}`}>
+          {item.source !== "app" && `${sourceNames[item.source]} `}
           {itemRef(item)}
         </span>
         <span className="ml-auto text-[10px] text-subtle">

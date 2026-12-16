@@ -10,7 +10,10 @@ use agentscope_factory::runner::Progress;
 use agentscope_factory::service::{
     self, AddRequest, DecisionRequest, ItemDetail, RepoInfo, Status,
 };
+use agentscope_factory::sources::{SyncReport, UreqHttp};
 use agentscope_factory::{Factory, Item, ItemId, ItemState};
+
+use crate::factory_logins::{self, JiraSite, Keychain, LoginStore, SourceLoginsView};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, State};
@@ -21,6 +24,7 @@ pub struct FactoryState {
     pub factory: Option<Arc<Factory>>,
     repos_file: PathBuf,
     repos: Mutex<Vec<String>>,
+    pub logins: Arc<LoginStore>,
 }
 
 impl FactoryState {
@@ -37,11 +41,35 @@ impl FactoryState {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        Self::with_logins(
+            factory,
+            repos_file,
+            repos,
+            LoginStore::open(data_dir, Box::new(Keychain)),
+        )
+    }
+
+    fn with_logins(
+        factory: Option<Arc<Factory>>,
+        repos_file: PathBuf,
+        repos: Vec<String>,
+        logins: LoginStore,
+    ) -> Self {
+        let logins = Arc::new(logins);
+        if let Some(f) = &factory {
+            let l = logins.clone();
+            f.set_logins(Arc::new(move || l.logins()));
+        }
         FactoryState {
             factory,
             repos_file,
             repos: Mutex::new(repos),
+            logins,
         }
+    }
+
+    fn repo_list(&self) -> Vec<String> {
+        self.repos.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn get(&self) -> Result<&Arc<Factory>, String> {
@@ -300,6 +328,117 @@ pub fn factory_lessons(
         .get()?
         .lessons(Path::new(&repo))
         .map_err(|e| e.to_string())
+}
+
+/// Reads each repo's GitHub and Jira sources every `queue.poll_minutes`.
+/// A failing source is shown on the board and retried next round.
+pub fn spawn_poller(app: AppHandle, factory: Arc<Factory>) {
+    std::thread::Builder::new()
+        .name("factory-poll".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(30));
+            let repos = app.state::<FactoryState>().repo_list();
+            for repo in repos {
+                let info = service::repo_info(Path::new(&repo));
+                let Some(cfg) = info.config else { continue };
+                if cfg.sources.iter().all(|s| s == "App") {
+                    continue;
+                }
+                let every = chrono::Duration::minutes(cfg.poll_minutes.max(1) as i64);
+                let due = factory
+                    .last_sync(Path::new(&repo))
+                    .is_none_or(|r| chrono::Utc::now() - r.at >= every);
+                if due {
+                    if let Err(err) = factory.sync_now(Path::new(&repo)) {
+                        tracing::warn!(%err, %repo, "factory poll failed");
+                    }
+                    emit(&app, None);
+                }
+            }
+        })
+        .expect("spawn factory poller");
+}
+
+/// Reads the repo's GitHub and Jira sources now.
+#[tauri::command]
+#[specta::specta]
+pub async fn factory_sync(app: AppHandle, repo: String) -> Result<SyncReport, String> {
+    let factory = app.state::<FactoryState>().get()?.clone();
+    let report = tauri::async_runtime::spawn_blocking(move || factory.sync_now(Path::new(&repo)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    emit(&app, None);
+    Ok(report)
+}
+
+/// The last sync of each repo since the app started.
+#[tauri::command]
+#[specta::specta]
+pub fn factory_syncs(state: State<'_, FactoryState>) -> Vec<SyncReport> {
+    let Some(f) = state.factory.as_ref() else {
+        return Vec::new();
+    };
+    state
+        .repo_list()
+        .iter()
+        .filter_map(|r| f.last_sync(Path::new(r)))
+        .collect()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn factory_source_logins(app: AppHandle) -> SourceLoginsView {
+    let logins = app.state::<FactoryState>().logins.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cli = agentscope_factory::sources::gh_token().is_some();
+        logins.view(cli)
+    })
+    .await
+    .unwrap_or(SourceLoginsView {
+        github_token: false,
+        github_cli: false,
+        jira: Vec::new(),
+    })
+}
+
+/// Saves a GitHub token in the keychain; an empty token forgets it.
+#[tauri::command]
+#[specta::specta]
+pub fn factory_set_github_token(
+    state: State<'_, FactoryState>,
+    token: String,
+) -> Result<(), String> {
+    state.logins.set_github(&token)
+}
+
+/// Checks a Jira Cloud login, then saves it (token in the keychain).
+#[tauri::command]
+#[specta::specta]
+pub async fn factory_set_jira_login(
+    app: AppHandle,
+    site: String,
+    email: String,
+    token: String,
+) -> Result<String, String> {
+    let logins = app.state::<FactoryState>().logins.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let who = factory_logins::test_jira(&UreqHttp::default(), &site, &email, &token)?;
+        let saved: JiraSite = logins.set_jira(&site, &email, &token)?;
+        tracing::info!(site = %saved.site, "jira login saved");
+        Ok(who)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_remove_jira_login(
+    state: State<'_, FactoryState>,
+    site: String,
+) -> Result<(), String> {
+    state.logins.remove_jira(&site)
 }
 
 #[cfg(test)]
