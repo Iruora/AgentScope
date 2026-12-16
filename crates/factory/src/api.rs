@@ -97,6 +97,7 @@ pub fn router(factory: Arc<Factory>) -> Router {
         .route("/v1/factory/pause", post(pause))
         .route("/v1/factory/resume", post(resume))
         .route("/v1/factory/lessons", get(lessons))
+        .route("/v1/factory/sync", get(last_sync).post(sync))
         .route("/v1/factory/events", get(events))
         .with_state(factory)
 }
@@ -220,4 +221,23 @@ async fn events(
         }
     });
     Sse::new(s).keep_alive(KeepAlive::default())
+}
+
+/// Reads the repo's GitHub and Jira sources now.
+async fn sync(
+    State(f): State<Arc<Factory>>,
+    Json(q): Json<RepoQuery>,
+) -> Api<crate::sources::SyncReport> {
+    let report = tokio::task::spawn_blocking(move || f.sync_now(std::path::Path::new(&q.repo)))
+        .await
+        .map_err(|e| FactoryError::BadRequest(format!("sync stopped: {e}")))??;
+    Ok(Json(report))
+}
+
+/// The last sync of the repo since the app started, or null.
+async fn last_sync(
+    State(f): State<Arc<Factory>>,
+    Query(q): Query<RepoQuery>,
+) -> Api<Option<crate::sources::SyncReport>> {
+    Ok(Json(f.last_sync(std::path::Path::new(&q.repo))))
 }

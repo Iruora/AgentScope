@@ -13,10 +13,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::attempt::TryReport;
+use crate::config::Source;
 use crate::item::{priority_of, Item, ItemId, ItemKind, NewItem, SourceKind};
 use crate::lessons::{self, Lesson};
 use crate::lifecycle::{ItemEvent, ItemState};
 use crate::runner::{Progress, Runner, RunnerError};
+use crate::sources::{self, Http, SourceLogins, SourceSync, SyncReport};
 use crate::store::{FactoryStore, StoreError, StoredEvent};
 use crate::stream::LoopEvent;
 use crate::{ConfigError, FactoryConfig, CONFIG_PATH, STARTER_CONFIG};
@@ -88,6 +90,9 @@ pub struct RepoConfig {
     pub deny: Vec<String>,
     pub allow_network: bool,
     pub verify: Vec<String>,
+    /// Where work comes from, for people: "App", "GitHub issues labelled factory".
+    pub sources: Vec<String>,
+    pub poll_minutes: u32,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -130,6 +135,8 @@ pub fn repo_info(repo: &Path) -> RepoInfo {
                     deny: c.walls.effective_deny(),
                     allow_network: c.walls.allow_network,
                     verify: c.verify.commands.iter().map(|v| v.run.clone()).collect(),
+                    sources: c.queue.sources.iter().map(source_name).collect(),
+                    poll_minutes: c.queue.poll_minutes,
                 }),
                 None,
             ),
@@ -231,6 +238,25 @@ pub struct Factory {
     tx: broadcast::Sender<Progress>,
     live: Mutex<HashMap<ItemId, LiveLoop>>,
     stops: Mutex<HashMap<ItemId, Arc<AtomicBool>>>,
+    syncs: Mutex<HashMap<String, SyncReport>>,
+    logins: Mutex<Option<LoginProvider>>,
+}
+
+/// Where [`Factory::sync_now`] gets source logins (the desktop app reads
+/// the OS keychain). Without one, [`SourceLogins::from_env`] is used.
+pub type LoginProvider = Arc<dyn Fn() -> SourceLogins + Send + Sync>;
+
+/// A source as people read it.
+pub fn source_name(s: &Source) -> String {
+    match s {
+        Source::App => "App".into(),
+        Source::Github { label } => format!("GitHub issues labelled {label}"),
+        Source::Gitlab { label } => format!("GitLab issues labelled {label}"),
+        Source::Jira(j) => format!(
+            "Jira {}",
+            j.site.trim_end_matches('/').trim_start_matches("https://")
+        ),
+    }
 }
 
 /// The repo key items are stored under: the canonical path of its root.
@@ -276,6 +302,8 @@ impl Factory {
             tx,
             live: Mutex::new(HashMap::new()),
             stops: Mutex::new(HashMap::new()),
+            syncs: Mutex::new(HashMap::new()),
+            logins: Mutex::new(None),
         })
     }
 
@@ -316,6 +344,148 @@ impl Factory {
         )?;
         self.publish(&item);
         Ok(item)
+    }
+
+    /// Reads every source of `repo` once: adds new issues, refreshes queued
+    /// ones and closes queued ones that left the source. A failing source
+    /// is reported and changes nothing; the others still sync.
+    pub fn sync(
+        &self,
+        repo: &Path,
+        logins: &SourceLogins,
+        http: &dyn Http,
+    ) -> Result<SyncReport, FactoryError> {
+        let key = repo_key(repo)?;
+        let cfg = load_config(Path::new(&key))?;
+        let mut report = SyncReport {
+            repo: key.clone(),
+            at: Utc::now(),
+            sources: Vec::new(),
+        };
+        for src in &cfg.queue.sources {
+            let (kind, fetched) = match src {
+                Source::App => continue,
+                Source::Github { label } => (
+                    SourceKind::Github,
+                    sources::github_slug(Path::new(&key))
+                        .ok_or_else(|| "the repo's origin is not on github.com".to_string())
+                        .and_then(|slug| {
+                            sources::fetch_github(
+                                http,
+                                &slug,
+                                label,
+                                logins.github_token.as_deref(),
+                            )
+                        }),
+                ),
+                Source::Gitlab { .. } => (
+                    SourceKind::Gitlab,
+                    Err("GitLab issues are not supported yet".to_string()),
+                ),
+                Source::Jira(j) => (
+                    SourceKind::Jira,
+                    sources::fetch_jira(http, j, logins.jira_for(&j.site)),
+                ),
+            };
+            let mut line = SourceSync {
+                source: kind,
+                name: source_name(src),
+                added: 0,
+                updated: 0,
+                closed: 0,
+                error: None,
+            };
+            match fetched {
+                Err(e) => {
+                    tracing::warn!(source = %line.name, "factory sync failed: {e}");
+                    line.error = Some(e);
+                }
+                Ok(items) => self.merge(&key, &cfg, kind, items, &mut line)?,
+            }
+            report.sources.push(line);
+        }
+        self.syncs
+            .lock()
+            .expect("syncs lock")
+            .insert(key, report.clone());
+        Ok(report)
+    }
+
+    fn merge(
+        &self,
+        repo: &str,
+        cfg: &FactoryConfig,
+        kind: SourceKind,
+        items: Vec<NewItem>,
+        line: &mut SourceSync,
+    ) -> Result<(), FactoryError> {
+        let seen: std::collections::HashSet<String> =
+            items.iter().map(|i| i.source_ref.clone()).collect();
+        let mut changed = Vec::new();
+        {
+            let mut store = self.store();
+            for new in items {
+                if new.title.is_empty() || new.source_ref.is_empty() {
+                    continue;
+                }
+                let before = store
+                    .list(repo, &[ItemState::Queued])?
+                    .into_iter()
+                    .find(|i| i.source == kind && i.source_ref == new.source_ref);
+                let priority = priority_of(&new.labels, &cfg.queue.priority_labels);
+                let (item, added) = store.upsert(repo, new, priority)?;
+                if added {
+                    line.added += 1;
+                    changed.push(item);
+                } else if before.is_some_and(|b| {
+                    b.updated_at != item.updated_at
+                        || b.title != item.title
+                        || b.body != item.body
+                        || b.acceptance != item.acceptance
+                        || b.labels != item.labels
+                        || b.priority != item.priority
+                }) {
+                    line.updated += 1;
+                    changed.push(item);
+                }
+            }
+            for gone in store
+                .list(repo, &[ItemState::Queued])?
+                .into_iter()
+                .filter(|i| i.source == kind && !seen.contains(&i.source_ref))
+            {
+                let item = store.apply(
+                    &gone.id,
+                    &ItemEvent::Close {
+                        reason: "closed or unlabelled at the source".into(),
+                    },
+                    cfg.loops.max_tries,
+                )?;
+                line.closed += 1;
+                changed.push(item);
+            }
+        }
+        for item in &changed {
+            self.publish(item);
+        }
+        Ok(())
+    }
+
+    pub fn set_logins(&self, provider: LoginProvider) {
+        *self.logins.lock().expect("logins lock") = Some(provider);
+    }
+
+    /// [`Factory::sync`] over HTTPS with the host's logins. Blocks.
+    pub fn sync_now(&self, repo: &Path) -> Result<SyncReport, FactoryError> {
+        let provider = self.logins.lock().expect("logins lock").clone();
+        let logins = provider.map(|p| p()).unwrap_or_else(SourceLogins::from_env);
+        self.sync(repo, &logins, &sources::UreqHttp::default())
+    }
+
+    /// The last sync of `repo` in this process, if any.
+    pub fn last_sync(&self, repo: &Path) -> Option<SyncReport> {
+        let key = repo_key(repo).ok()?;
+        self.syncs.lock().expect("syncs lock").get(&key).cloned()
     }
 
     pub fn list(

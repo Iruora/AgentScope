@@ -47,4 +47,8 @@ export type {
   Status as FactoryStatus,
   StoredEvent_Serialize as StoredEvent,
   TryReport_Serialize as TryReport,
+  JiraSite,
+  SourceLoginsView,
+  SourceSync_Serialize as SourceSync,
+  SyncReport_Serialize as SyncReport,
 } from "../bindings";

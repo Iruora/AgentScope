@@ -4,6 +4,7 @@ mod diagnostics;
 mod engine;
 mod export;
 mod factory;
+mod factory_logins;
 mod files;
 mod focus;
 mod hotkey;
@@ -123,6 +124,12 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             factory::factory_requeue,
             factory::factory_close,
             factory::factory_lessons,
+            factory::factory_sync,
+            factory::factory_syncs,
+            factory::factory_source_logins,
+            factory::factory_set_github_token,
+            factory::factory_set_jira_login,
+            factory::factory_remove_jira_login,
         ])
         .events(collect_events![
             GraphChanged,
@@ -233,6 +240,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(factory_state);
     if let Some(f) = &factory {
         factory::spawn_forwarder(app.clone(), f.clone());
+        factory::spawn_poller(app.clone(), f.clone());
     }
     app.manage(Runtime {
         settings: Mutex::new(settings),

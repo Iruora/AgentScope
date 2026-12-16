@@ -132,7 +132,7 @@ export function App() {
       />
     );
   } else if (route.section === "Factory") {
-    view = <Factory onOpen={(itemId) => setRoute({ ...route, itemId })} />;
+    view = <Factory onOpen={(itemId) => setRoute({ ...route, itemId })} onSettings={() => go("Settings")} />;
   } else if (route.section === "Approvals") {
     view = <Approvals onOpen={openSession} />;
   } else if (route.section === "History") {

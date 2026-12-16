@@ -83,6 +83,19 @@ export function useFactoryLessons(repo: string | null) {
   });
 }
 
+/** The last source sync of each repo; the app polls on its own. */
+export function useFactorySyncs() {
+  return useQuery({
+    queryKey: [...root, "syncs"],
+    queryFn: () => commands.factorySyncs(),
+    refetchInterval: 30_000,
+  });
+}
+
+export function useSourceLogins() {
+  return useQuery({ queryKey: [...root, "logins"], queryFn: () => commands.factorySourceLogins() });
+}
+
 /** One mutation that refreshes the board when it settles. */
 function useFactoryMutation<A, R>(fn: (args: A) => Promise<R>) {
   const queryClient = useQueryClient();
@@ -116,6 +129,15 @@ export const useRemoveRepo = () =>
   useFactoryMutation((path: string) =>
     unwrap(commands.factoryRemoveRepo(path)),
   );
+export const useSyncRepo = () => useFactoryMutation((repo: string) => unwrap(commands.factorySync(repo)));
+export const useSetGithubToken = () =>
+  useFactoryMutation((token: string) => unwrap(commands.factorySetGithubToken(token)));
+export const useSetJiraLogin = () =>
+  useFactoryMutation((a: { site: string; email: string; token: string }) =>
+    unwrap(commands.factorySetJiraLogin(a.site, a.email, a.token)),
+  );
+export const useRemoveJiraLogin = () =>
+  useFactoryMutation((site: string) => unwrap(commands.factoryRemoveJiraLogin(site)));
 export const useSetPaused = () =>
   useFactoryMutation((paused: boolean) =>
     unwrap(commands.factorySetPaused(paused)),
@@ -199,7 +221,19 @@ export function stages(
   ) as Record<(typeof order)[number], StageStatus>;
 }
 
-/** The short reference shown on cards: the source ref, or the end of the id. */
+/** The short reference shown on cards: the issue number or key, or the end of the id. */
 export function itemRef(item: FactoryItem): string {
-  return item.source === "app" ? `#${item.id.slice(-4)}` : item.source_ref;
+  if (item.source === "app") return `#${item.id.slice(-4)}`;
+  if (item.source === "github" || item.source === "gitlab") {
+    const n = item.source_ref.lastIndexOf("#");
+    return n >= 0 ? item.source_ref.slice(n) : item.source_ref;
+  }
+  return item.source_ref;
 }
+
+export const sourceNames: Record<FactoryItem["source"], string> = {
+  app: "App",
+  github: "GitHub",
+  gitlab: "GitLab",
+  jira: "Jira",
+};

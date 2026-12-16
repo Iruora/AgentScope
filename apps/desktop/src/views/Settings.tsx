@@ -1,4 +1,4 @@
-import { Bell, CircleAlert, Smartphone, CircleCheck, ClipboardCopy, FileCode2, History, Keyboard, Plug, RefreshCw, ShieldCheck, SquareTerminal, Stethoscope, TriangleAlert } from "lucide-react";
+import { Bell, CircleAlert, Inbox, Trash2, Smartphone, CircleCheck, ClipboardCopy, FileCode2, History, Keyboard, Plug, RefreshCw, ShieldCheck, SquareTerminal, Stethoscope, TriangleAlert } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
@@ -19,6 +19,7 @@ import {
   useTestPush,
   useUpdate,
 } from "../lib/api";
+import { useRemoveJiraLogin, useSetGithubToken, useSetJiraLogin, useSourceLogins } from "../lib/factory";
 import { elapsed, harnessNames } from "../lib/format";
 import { useNow } from "../lib/useNow";
 import { isMac, modKey } from "../components/CommandPalette";
@@ -49,6 +50,7 @@ export function Settings() {
       <ShortcutsSection />
       <HistorySection />
       <UpdatesSection />
+      <WorkSourcesSection />
       <CommandLineSection />
       <DiagnosticsSection />
     </div>
@@ -575,6 +577,137 @@ function CommandLineSection() {
         {snippets.map((s) => (
           <Snippet key={s.label} label={s.label} text={s.text} />
         ))}
+      </div>
+    </SettingsCard>
+  );
+}
+
+const field =
+  "h-[32px] min-w-0 rounded-[8px] border border-line bg-surface px-2.5 text-[12px] text-ink placeholder:text-subtle";
+
+/** GitHub and Jira Cloud logins for the factory's queue. Tokens go to the keychain. */
+function WorkSourcesSection() {
+  const logins = useSourceLogins();
+  const setGithub = useSetGithubToken();
+  const setJira = useSetJiraLogin();
+  const removeJira = useRemoveJiraLogin();
+  const [githubToken, setGithubToken] = useState("");
+  const [site, setSite] = useState("");
+  const [email, setEmail] = useState("");
+  const [jiraToken, setJiraToken] = useState("");
+  const v = logins.data;
+
+  const github = v?.githubToken
+    ? { tone: "work" as Tone, text: "Token saved" }
+    : v?.githubCli
+      ? { tone: "work" as Tone, text: "Using your gh login" }
+      : { tone: "neutral" as Tone, text: "Public repos only" };
+
+  return (
+    <SettingsCard
+      icon={Inbox}
+      title="Factory work sources"
+      description={
+        <>
+          Logins the factory uses to read GitHub issues and Jira Cloud tickets for repos whose{" "}
+          <Code>factory.yml</Code> lists them. Tokens are kept in your system keychain and never reach an agent.
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 border-b border-line-soft px-5 py-4">
+        <div className="flex items-center gap-2">
+          <p className="text-[12.5px] font-semibold text-ink">GitHub</p>
+          <Pill tone={github.tone}>{github.text}</Pill>
+        </div>
+        <p className="text-[11.5px] text-muted">
+          AgentScope uses the GitHub CLI&apos;s login when <Code>gh</Code> is signed in. Or save a fine-grained token with
+          read access to issues.
+        </p>
+        <form
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setGithub.mutate(githubToken, { onSuccess: () => setGithubToken("") });
+          }}
+        >
+          <input
+            type="password"
+            aria-label="GitHub token"
+            autoComplete="off"
+            value={githubToken}
+            onChange={(e) => setGithubToken(e.target.value)}
+            placeholder="github_pat_…"
+            className={cx(field, "flex-1")}
+          />
+          <Button type="submit" size="sm" disabled={!githubToken.trim() || setGithub.isPending}>
+            Save token
+          </Button>
+          {v?.githubToken && (
+            <Button size="sm" variant="ghost" disabled={setGithub.isPending} onClick={() => setGithub.mutate("")}>
+              Forget
+            </Button>
+          )}
+        </form>
+        {setGithub.isError && <p className="text-[11.5px] text-danger-text">{setGithub.error.message}</p>}
+      </div>
+
+      <div className="flex flex-col gap-3 px-5 py-4">
+        <p className="text-[12.5px] font-semibold text-ink">Jira Cloud</p>
+        {(v?.jira ?? []).map((j) => (
+          <div key={j.site} className="flex items-center gap-2 rounded-[9px] bg-surface-2 px-3 py-2">
+            <CircleCheck size={14} className="text-work-text" aria-hidden />
+            <p className="min-w-0 flex-1 truncate text-[12px] text-ink-2">
+              <b>{j.site.replace("https://", "")}</b> as {j.email}
+            </p>
+            <Button size="sm" variant="ghost" icon={Trash2} disabled={removeJira.isPending} onClick={() => removeJira.mutate(j.site)}>
+              Remove
+            </Button>
+          </div>
+        ))}
+        <form
+          className="grid grid-cols-[1.2fr_1fr_1fr_auto] gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setJira.mutate(
+              { site, email, token: jiraToken },
+              {
+                onSuccess: () => {
+                  setSite("");
+                  setEmail("");
+                  setJiraToken("");
+                },
+              },
+            );
+          }}
+        >
+          <input aria-label="Jira site" value={site} onChange={(e) => setSite(e.target.value)} placeholder="acme.atlassian.net" className={field} />
+          <input aria-label="Atlassian email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@acme.com" className={field} />
+          <input
+            type="password"
+            aria-label="Jira API token"
+            autoComplete="off"
+            value={jiraToken}
+            onChange={(e) => setJiraToken(e.target.value)}
+            placeholder="API token"
+            className={field}
+          />
+          <Button type="submit" size="sm" variant="primary" className="h-[32px]" disabled={!site || !email || !jiraToken || setJira.isPending}>
+            {setJira.isPending ? "Checking…" : "Connect"}
+          </Button>
+        </form>
+        <p className="text-[11.5px] text-muted">
+          Create a token at id.atlassian.com under Security, API tokens. AgentScope checks it before saving.
+        </p>
+        {setJira.isSuccess && (
+          <Notice tone="work" icon={CircleCheck}>
+            Connected as {setJira.data}.
+          </Notice>
+        )}
+        {setJira.isError && (
+          <Notice tone="danger" icon={CircleAlert}>
+            {setJira.error.message}
+          </Notice>
+        )}
       </div>
     </SettingsCard>
   );

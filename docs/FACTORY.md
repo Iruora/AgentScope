@@ -129,8 +129,17 @@ PR link when in review; the PR closes the issue on merge (`Closes #n`).
 - Branch names and PR or MR titles carry the issue key (`factory/APP-123-...`,
   `APP-123: ...`) so Merge Flow and Jira's own development panel link them.
 
-Polling: every 2 minutes and on demand. Failures of a source never stop
-loops already running.
+Polling: every `queue.poll_minutes` (default 2) and on demand (**Sync now**
+on the board, `agentscope factory sync`). A sync adds new issues, refreshes
+items that are still queued, and closes queued items whose issue was closed
+or lost its label. A failing source is shown on the board and changes
+nothing; it never stops loops already running.
+
+Logins: the app keeps GitHub and Jira tokens in the OS keychain (Settings,
+Factory work sources) and falls back to the `gh` CLI's login for GitHub.
+The CLI without the app reads `GITHUB_TOKEN` or `GH_TOKEN` (else `gh`), and
+`JIRA_EMAIL` with `JIRA_API_TOKEN`. Status sync back to the source comes with
+PR and MR opening (Phase 2, part 3).
 
 ## 5. Loops
 
@@ -317,6 +326,8 @@ GitLab by design. The integration keeps it that way.
   | `POST /v1/factory/decision` | Review gate: `{item, decision: approve\|changes\|reject, note, by, requeue}`; `changes` needs a note |
   | `POST /v1/factory/pause`, `/resume` | Stop or restart starting loops; running loops finish |
   | `GET /v1/factory/lessons?repo=` | The lessons a loop gets |
+  | `POST /v1/factory/sync` `{repo}` | Read the repo's GitHub and Jira sources now |
+  | `GET /v1/factory/sync?repo=` | The repo's last sync, or null |
   | `GET /v1/factory/events` | Server-sent events `item`, `loop`, `try` for every step |
 
   Errors are `{"error": "..."}` with 400, 404 or 409 (wrong state, paused,

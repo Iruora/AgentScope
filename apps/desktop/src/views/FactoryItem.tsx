@@ -38,6 +38,7 @@ import {
   isRunning,
   itemRef,
   kindTones,
+  sourceNames,
   stages,
   stateLabels,
   useCloseItem,
@@ -144,7 +145,7 @@ export function FactoryItem({
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-accent-text hover:underline"
               >
-                Source <ExternalLink size={11} aria-hidden />
+                {item.source === "app" ? "Link" : `Open in ${sourceNames[item.source]}`} <ExternalLink size={11} aria-hidden />
               </a>
             )}
           </p>

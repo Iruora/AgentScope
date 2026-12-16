@@ -129,6 +129,10 @@ enum FactoryCmd {
     Watch,
     /// The lessons loops get from the company brain.
     Lessons,
+    /// Read GitHub issues and Jira now (the app also polls every
+    /// queue.poll_minutes). Without the app: GITHUB_TOKEN or gh, and
+    /// JIRA_EMAIL with JIRA_API_TOKEN.
+    Sync,
 }
 
 fn data_dir() -> Result<PathBuf, String> {
@@ -311,6 +315,28 @@ fn factory(cmd: FactoryCmd, repo: &Path, json: bool, local: bool) -> Result<(), 
             })?,
             Backend::Local(_) => return Err("watch needs the AgentScope app running".into()),
         },
+        FactoryCmd::Sync => {
+            let v = backend.sync(repo)?;
+            out(v, &|v| {
+                let list = v["sources"].as_array().cloned().unwrap_or_default();
+                if list.is_empty() {
+                    return "This repo only takes work from the app (queue.sources).".into();
+                }
+                list.iter()
+                    .map(|s| {
+                        let name = s["name"].as_str().unwrap_or("");
+                        match s["error"].as_str() {
+                            Some(e) => format!("{name}: failed: {e}"),
+                            None => format!(
+                                "{name}: {} new, {} updated, {} closed",
+                                s["added"], s["updated"], s["closed"]
+                            ),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
         FactoryCmd::Lessons => {
             let v = backend.lessons(repo)?;
             out(v, &|v| {
