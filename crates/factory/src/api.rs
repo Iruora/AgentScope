@@ -29,6 +29,7 @@ impl IntoResponse for FactoryError {
             }
             E::Store(StoreError::Transition(_))
             | E::Runner(_)
+            | E::NotRunning(_)
             | E::Paused
             | E::Busy { .. }
             | E::QueueEmpty => StatusCode::CONFLICT,
@@ -88,6 +89,8 @@ pub fn router(factory: Arc<Factory>) -> Router {
         .route("/v1/factory/items/{id}", get(item))
         .route("/v1/factory/items/{id}/run", post(run_item))
         .route("/v1/factory/items/{id}/requeue", post(requeue))
+        .route("/v1/factory/items/{id}/stop", post(stop))
+        .route("/v1/factory/items/{id}/diff", get(diff))
         .route("/v1/factory/items/{id}/close", post(close))
         .route("/v1/factory/run", post(run_next))
         .route("/v1/factory/decision", post(decide))
@@ -143,6 +146,18 @@ async fn run_next(
 
 async fn requeue(State(f): State<Arc<Factory>>, Path(id): Path<String>) -> Api<crate::Item> {
     Ok(Json(f.requeue(&ItemId(id))?))
+}
+
+async fn stop(State(f): State<Arc<Factory>>, Path(id): Path<String>) -> Api<serde_json::Value> {
+    f.stop(&ItemId(id))?;
+    Ok(Json(serde_json::json!({ "stopping": true })))
+}
+
+async fn diff(
+    State(f): State<Arc<Factory>>,
+    Path(id): Path<String>,
+) -> Result<String, FactoryError> {
+    f.diff(&ItemId(id))
 }
 
 async fn close(

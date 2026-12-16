@@ -2,19 +2,24 @@
 //! share (docs/FACTORY.md section 10).
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use chrono::{DateTime, Utc};
+
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+use crate::attempt::TryReport;
 use crate::item::{priority_of, Item, ItemId, ItemKind, NewItem, SourceKind};
 use crate::lessons::{self, Lesson};
 use crate::lifecycle::{ItemEvent, ItemState};
 use crate::runner::{Progress, Runner, RunnerError};
 use crate::store::{FactoryStore, StoreError, StoredEvent};
-use crate::{ConfigError, FactoryConfig, CONFIG_PATH};
+use crate::stream::LoopEvent;
+use crate::{ConfigError, FactoryConfig, CONFIG_PATH, STARTER_CONFIG};
 
 /// The store file in the data dir, separate from the agents database.
 pub const STORE_FILE: &str = "factory.sqlite";
@@ -37,11 +42,132 @@ pub enum FactoryError {
     Busy { running: u32, max: u32 },
     #[error("nothing is queued for this repo")]
     QueueEmpty,
+    #[error("{0} is not looping in this app")]
+    NotRunning(String),
     #[error("{0}")]
     BadRequest(String),
 }
 
+/// How many loop steps an item keeps for the live view.
+const ACTIVITY_KEPT: usize = 60;
+
+/// What a loop run by this process did, for the live view and review. Kept
+/// in memory until the app restarts.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LiveLoop {
+    pub started_at: DateTime<Utc>,
+    /// The latest steps, oldest first (tool calls, messages, finish).
+    pub activity: Vec<LoopEvent>,
+    pub tries: Vec<TryRecord>,
+    pub spent_usd: f64,
+    /// A loop thread is working on it right now.
+    pub running: bool,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TryRecord {
+    pub number: u32,
+    pub report: TryReport,
+}
+
+/// The parts of a repo's `factory.yml` the app shows.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RepoConfig {
+    pub harness: String,
+    pub model: Option<String>,
+    pub max_parallel: u32,
+    pub max_tries: u32,
+    pub time_limit_minutes: u32,
+    pub budget_usd_per_item: f64,
+    pub daily_usd: f64,
+    pub base_branch: String,
+    pub edit: Vec<String>,
+    pub deny: Vec<String>,
+    pub allow_network: bool,
+    pub verify: Vec<String>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RepoInfo {
+    /// The repo key: the canonical path of its root.
+    pub path: String,
+    pub name: String,
+    pub is_git: bool,
+    pub config: Option<RepoConfig>,
+    /// Why `factory.yml` could not be read, when it exists but is wrong.
+    pub config_error: Option<String>,
+}
+
+/// What the app shows about a repo (it need not have a factory yet).
+pub fn repo_info(repo: &Path) -> RepoInfo {
+    let path = repo_key(repo).unwrap_or_else(|_| repo.display().to_string());
+    let root = Path::new(&path);
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.clone());
+    let is_git = root.join(".git").exists();
+    let (config, config_error) = if root.join(CONFIG_PATH).exists() {
+        match load_config(root) {
+            Ok(c) => (
+                Some(RepoConfig {
+                    harness: match c.loops.harness {
+                        crate::config::Harness::ClaudeCode => "claude-code".into(),
+                        crate::config::Harness::Codex => "codex".into(),
+                    },
+                    model: c.loops.model.clone(),
+                    max_parallel: c.loops.max_parallel,
+                    max_tries: c.loops.max_tries,
+                    time_limit_minutes: c.loops.time_limit_minutes,
+                    budget_usd_per_item: c.loops.budget_usd_per_item,
+                    daily_usd: c.budget.daily_usd,
+                    base_branch: c.code_host.base_branch.clone(),
+                    edit: c.walls.edit.clone(),
+                    deny: c.walls.effective_deny(),
+                    allow_network: c.walls.allow_network,
+                    verify: c.verify.commands.iter().map(|v| v.run.clone()).collect(),
+                }),
+                None,
+            ),
+            Err(e) => (None, Some(e.to_string())),
+        }
+    } else {
+        (None, None)
+    };
+    RepoInfo {
+        path,
+        name,
+        is_git,
+        config,
+        config_error,
+    }
+}
+
+/// Writes the starter `factory.yml` into `repo`, unless one exists.
+pub fn init_repo(repo: &Path) -> Result<RepoInfo, FactoryError> {
+    let root = PathBuf::from(repo_key(repo)?);
+    let path = root.join(CONFIG_PATH);
+    if path.exists() {
+        return Err(FactoryError::BadRequest(format!(
+            "{} already exists",
+            path.display()
+        )));
+    }
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(path.parent().expect("has a parent"))?;
+        std::fs::write(&path, STARTER_CONFIG)
+    };
+    write()
+        .map_err(|e| FactoryError::BadRequest(format!("cannot write {}: {e}", path.display())))?;
+    Ok(repo_info(&root))
+}
+
 /// What `agentscope factory add` and `POST /v1/factory/items` take.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AddRequest {
@@ -54,6 +180,7 @@ pub struct AddRequest {
     pub link: Option<String>,
 }
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionKind {
@@ -63,6 +190,7 @@ pub enum DecisionKind {
 }
 
 /// A person's answer at the review gate (`POST /v1/factory/decision`).
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecisionRequest {
     pub item: ItemId,
@@ -77,6 +205,7 @@ pub struct DecisionRequest {
     pub requeue: bool,
 }
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub paused: bool,
@@ -84,12 +213,15 @@ pub struct Status {
     pub counts: BTreeMap<ItemState, u32>,
 }
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ItemDetail {
     pub item: Item,
     pub history: Vec<StoredEvent>,
     /// Where the loop works, once it has started.
     pub worktree: Option<String>,
+    /// What a loop in this process did, if one ran since the app started.
+    pub live: Option<LiveLoop>,
 }
 
 pub struct Factory {
@@ -97,6 +229,8 @@ pub struct Factory {
     worktrees_dir: PathBuf,
     paused: AtomicBool,
     tx: broadcast::Sender<Progress>,
+    live: Mutex<HashMap<ItemId, LiveLoop>>,
+    stops: Mutex<HashMap<ItemId, Arc<AtomicBool>>>,
 }
 
 /// The repo key items are stored under: the canonical path of its root.
@@ -140,6 +274,8 @@ impl Factory {
             worktrees_dir,
             paused: AtomicBool::new(false),
             tx,
+            live: Mutex::new(HashMap::new()),
+            stops: Mutex::new(HashMap::new()),
         })
     }
 
@@ -198,10 +334,12 @@ impl Factory {
         let item = store.get(id)?;
         let history = store.events(id)?;
         let wt = self.worktrees_dir.join(id.as_str());
+        drop(store);
         Ok(ItemDetail {
             item,
             history,
             worktree: wt.exists().then(|| wt.display().to_string()),
+            live: self.live.lock().expect("live lock").get(id).cloned(),
         })
     }
 
@@ -238,6 +376,48 @@ impl Factory {
         let item = self.store().apply(id, &ev, max)?;
         self.publish(&item);
         Ok(item)
+    }
+
+    /// Stops the loop working on `id` in this process. The item then needs
+    /// you.
+    pub fn stop(&self, id: &ItemId) -> Result<(), FactoryError> {
+        match self.stops.lock().expect("stops lock").get(id) {
+            Some(flag) => {
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            None => Err(FactoryError::NotRunning(id.0.clone())),
+        }
+    }
+
+    /// The change on the item's branch against the base branch, as a unified
+    /// diff (cut at 400 KB).
+    pub fn diff(&self, id: &ItemId) -> Result<String, FactoryError> {
+        let item = self.store().get(id)?;
+        let wt = self.worktrees_dir.join(id.as_str());
+        if !wt.exists() {
+            return Ok(String::new());
+        }
+        let base = load_config(Path::new(&item.repo))
+            .map(|c| c.code_host.base_branch)
+            .unwrap_or_else(|_| "main".into());
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&wt)
+            .args(["diff", "--no-color", &format!("{base}...HEAD")])
+            .output()
+            .map_err(|e| FactoryError::BadRequest(format!("could not run git: {e}")))?;
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        const MAX: usize = 400 * 1024;
+        if text.len() > MAX {
+            let cut = (0..=MAX)
+                .rev()
+                .find(|i| text.is_char_boundary(*i))
+                .unwrap_or(0);
+            text.truncate(cut);
+            text.push_str("\n[diff cut at 400 KB]\n");
+        }
+        Ok(text)
     }
 
     pub fn decide(&self, req: DecisionRequest) -> Result<Item, FactoryError> {
@@ -351,16 +531,72 @@ impl Factory {
         mut on: impl FnMut(&Progress),
     ) -> Result<Item, FactoryError> {
         let repo = PathBuf::from(self.store().get(id)?.repo);
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stops
+            .lock()
+            .expect("stops lock")
+            .insert(id.clone(), stop.clone());
+        self.live.lock().expect("live lock").insert(
+            id.clone(),
+            LiveLoop {
+                started_at: Utc::now(),
+                activity: Vec::new(),
+                tries: Vec::new(),
+                spent_usd: 0.0,
+                running: true,
+            },
+        );
         let runner = Runner {
             store: &self.store,
             cfg,
             repo_root: &repo,
             worktrees_dir: &self.worktrees_dir,
             loop_name,
+            cancel: Some(&stop),
         };
-        Ok(runner.run(id, |p| {
+        let result = runner.run(id, |p| {
+            self.record(&p);
             on(&p);
             let _ = self.tx.send(p);
-        })?)
+        });
+        self.stops.lock().expect("stops lock").remove(id);
+        if let Some(live) = self.live.lock().expect("live lock").get_mut(id) {
+            live.running = false;
+        }
+        // One last item event so watchers see the loop has let go.
+        if let Ok(item) = self.store().get(id) {
+            self.publish(&item);
+        }
+        Ok(result?)
+    }
+
+    fn record(&self, p: &Progress) {
+        let mut live = self.live.lock().expect("live lock");
+        match p {
+            Progress::Loop { item_id, event } => {
+                if let Some(l) = live.get_mut(item_id) {
+                    if let LoopEvent::Usage { .. } = event {
+                        return;
+                    }
+                    l.activity.push(event.clone());
+                    let extra = l.activity.len().saturating_sub(ACTIVITY_KEPT);
+                    l.activity.drain(..extra);
+                }
+            }
+            Progress::Try {
+                item_id,
+                number,
+                report,
+            } => {
+                if let Some(l) = live.get_mut(item_id) {
+                    l.spent_usd += report.cost_usd;
+                    l.tries.push(TryRecord {
+                        number: *number,
+                        report: report.clone(),
+                    });
+                }
+            }
+            Progress::Item { .. } => {}
+        }
     }
 }

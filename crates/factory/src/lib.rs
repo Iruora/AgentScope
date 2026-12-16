@@ -29,3 +29,6 @@ pub use store::{FactoryStore, StoreError, StoredEvent};
 
 /// Where a repo keeps its factory file, relative to the repo root.
 pub const CONFIG_PATH: &str = ".agentscope/factory.yml";
+
+/// The starter `factory.yml`: the Careful factory, with every key explained.
+pub const STARTER_CONFIG: &str = include_str!("../../../docs/factory/default.yml");

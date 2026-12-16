@@ -15,8 +15,7 @@ use serde_json::Value;
 
 use backend::{repo_root, Backend};
 
-/// The starter `factory.yml`: the Careful factory, with every key explained.
-pub const STARTER_CONFIG: &str = include_str!("../../../docs/factory/default.yml");
+pub use agentscope_factory::STARTER_CONFIG;
 
 #[derive(Parser)]
 #[command(name = "agentscope", version, about = "AgentScope software factory")]

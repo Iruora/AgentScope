@@ -197,3 +197,55 @@ fn adding_needs_a_factory_file_and_a_title() {
     assert!(matches!(f.add(req("x")), Err(FactoryError::NoConfig(_))));
     assert!(matches!(f.add(req("  ")), Err(FactoryError::BadRequest(_))));
 }
+
+#[test]
+fn live_state_diff_and_stop() {
+    let _g = LOCK.lock().unwrap();
+    let r = repo(3);
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path());
+    let data = tempfile::tempdir().unwrap();
+    let f = Factory::open(data.path()).unwrap();
+    let item = add(&f, r.path());
+    f.run_blocking(Some(&item.id), None, |_| {}).unwrap();
+
+    let d = f.get(&item.id).unwrap();
+    let live = d.live.expect("this process ran the loop");
+    assert!(!live.running);
+    assert_eq!(live.tries.len(), 2);
+    assert!((live.spent_usd - 0.2).abs() < 1e-9);
+    let diff = f.diff(&item.id).unwrap();
+    assert!(diff.contains("+hello"), "{diff}");
+    assert!(matches!(f.stop(&item.id), Err(FactoryError::NotRunning(_))));
+
+    // A slow harness, stopped from another thread.
+    let slow = bin.path().join("slow.sh");
+    std::fs::write(&slow, "#!/bin/sh\ncat >/dev/null\nsleep 30\n").unwrap();
+    Command::new("chmod").arg("+x").arg(&slow).status().unwrap();
+    std::env::set_var(CLAUDE_BIN_ENV, &slow);
+    let second = f
+        .add(AddRequest {
+            repo: r.path().to_string_lossy().into(),
+            title: "Slow one".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let f2 = f.clone();
+    let id2 = second.id.clone();
+    let stopper = std::thread::spawn(move || {
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if f2.stop(&id2).is_ok() {
+                return true;
+            }
+        }
+        false
+    });
+    let started = std::time::Instant::now();
+    let done = f.run_blocking(Some(&second.id), None, |_| {}).unwrap();
+    assert!(stopper.join().unwrap());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(done.state, ItemState::NeedsYou);
+    let last = f.get(&second.id).unwrap().history.pop().unwrap();
+    assert!(format!("{:?}", last.event).contains("stopped by you"));
+}

@@ -10,6 +10,7 @@ use crate::FactoryConfig;
 /// Longest lesson text handed to a loop, in characters.
 const MAX_LESSON_CHARS: usize = 800;
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Lesson {
     /// File name under `<brain.path>/lessons/`.

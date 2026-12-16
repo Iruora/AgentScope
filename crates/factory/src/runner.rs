@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::attempt::{attempt, build_prompt, TryReport};
+use crate::attempt::{attempt, build_prompt, TryInput, TryReport};
 use crate::item::{Item, ItemId, SourceKind};
 use crate::lessons;
 use crate::lifecycle::{ItemEvent, ItemState};
@@ -26,6 +26,7 @@ pub const ITEM_ENV: &str = "AGENTSCOPE_FACTORY_ITEM";
 pub const REPO_ENV: &str = "AGENTSCOPE_FACTORY_REPO";
 
 /// What a running loop reports, in order.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Progress {
@@ -57,6 +58,8 @@ pub struct Runner<'a> {
     pub worktrees_dir: &'a Path,
     /// Name of this loop, stored as `claimed_by`.
     pub loop_name: &'a str,
+    /// Set to stop the loop; the item then needs you.
+    pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 impl Runner<'_> {
@@ -145,12 +148,15 @@ impl Runner<'_> {
             let number = item.tries;
             let prompt = build_prompt(&item, &lessons, &notes, self.cfg);
             let report = attempt(
-                self.cfg,
-                self.cfg.loops.harness,
-                &wt.path,
-                &prompt,
-                env.clone(),
-                limit,
+                TryInput {
+                    cfg: self.cfg,
+                    harness: self.cfg.loops.harness,
+                    worktree: &wt.path,
+                    prompt: &prompt,
+                    env: env.clone(),
+                    limit,
+                    cancel: self.cancel,
+                },
                 || wt.changed_files(),
                 |ev| {
                     on(Progress::Loop {
@@ -196,7 +202,7 @@ impl Runner<'_> {
             }
 
             let reason = report.reason.unwrap_or_else(|| "the try failed".into());
-            if report.timed_out {
+            if report.timed_out || report.cancelled {
                 return Ok(emit(
                     self.apply(id, ItemEvent::LimitHit { reason })?,
                     &mut on,
