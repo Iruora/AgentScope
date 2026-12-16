@@ -143,6 +143,12 @@ pub struct Item {
     pub tries: u32,
     /// The loop holding the item while it runs.
     pub claimed_by: Option<String>,
+    /// The pull or merge request, once the engine opened one.
+    #[serde(default)]
+    pub review_url: Option<String>,
+    /// Why the PR could not be opened or merged, for the person.
+    #[serde(default)]
+    pub review_note: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }

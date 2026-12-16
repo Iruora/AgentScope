@@ -70,9 +70,19 @@ pub fn normalize_site(site: &str) -> String {
     site.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 
-/// The JSON-over-HTTPS calls a sync makes, so tests can fake them.
+/// The JSON-over-HTTPS calls the factory makes, so tests can fake them.
 pub trait Http: Send + Sync {
-    fn get(&self, url: &str, headers: &[(&str, String)]) -> Result<Value, String>;
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> Result<Value, String>;
+
+    fn get(&self, url: &str, headers: &[(&str, String)]) -> Result<Value, String> {
+        self.send("GET", url, headers, None)
+    }
 }
 
 /// [`Http`] over ureq, with a 30 second limit per call.
@@ -93,15 +103,36 @@ impl Default for UreqHttp {
 }
 
 impl Http for UreqHttp {
-    fn get(&self, url: &str, headers: &[(&str, String)]) -> Result<Value, String> {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
         let host = url.split('/').nth(2).unwrap_or(url).to_string();
-        let mut req = self.agent.get(url);
-        for (k, v) in headers {
-            req = req.header(*k, v);
-        }
-        let mut resp = req
-            .call()
-            .map_err(|e| format!("cannot reach {host}: {e}"))?;
+        let sent = match method {
+            "GET" => {
+                let mut req = self.agent.get(url);
+                for (k, v) in headers {
+                    req = req.header(*k, v);
+                }
+                req.call()
+            }
+            _ => {
+                let mut req = match method {
+                    "POST" => self.agent.post(url),
+                    "PUT" => self.agent.put(url),
+                    "PATCH" => self.agent.patch(url),
+                    other => return Err(format!("unsupported method {other}")),
+                };
+                for (k, v) in headers {
+                    req = req.header(*k, v);
+                }
+                req.send_json(body.cloned().unwrap_or(Value::Null))
+            }
+        };
+        let mut resp = sent.map_err(|e| format!("cannot reach {host}: {e}"))?;
         let status = resp.status().as_u16();
         let body: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
         if (200..300).contains(&status) {
@@ -548,7 +579,13 @@ mod tests {
     }
 
     impl Http for FakeHttp {
-        fn get(&self, url: &str, _h: &[(&str, String)]) -> Result<Value, String> {
+        fn send(
+            &self,
+            _m: &str,
+            url: &str,
+            _h: &[(&str, String)],
+            _b: Option<&Value>,
+        ) -> Result<Value, String> {
             self.urls.lock().unwrap().push(url.to_string());
             let mut p = self.pages.lock().unwrap();
             if p.is_empty() {

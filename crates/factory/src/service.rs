@@ -17,6 +17,7 @@ use crate::config::Source;
 use crate::item::{priority_of, Item, ItemId, ItemKind, NewItem, SourceKind};
 use crate::lessons::{self, Lesson};
 use crate::lifecycle::{ItemEvent, ItemState};
+use crate::review;
 use crate::runner::{Progress, Runner, RunnerError};
 use crate::sources::{self, Http, SourceLogins, SourceSync, SyncReport};
 use crate::store::{FactoryStore, StoreError, StoredEvent};
@@ -240,11 +241,38 @@ pub struct Factory {
     stops: Mutex<HashMap<ItemId, Arc<AtomicBool>>>,
     syncs: Mutex<HashMap<String, SyncReport>>,
     logins: Mutex<Option<LoginProvider>>,
+    http: Mutex<Option<Arc<dyn Http>>>,
 }
 
 /// Where [`Factory::sync_now`] gets source logins (the desktop app reads
 /// the OS keychain). Without one, [`SourceLogins::from_env`] is used.
 pub type LoginProvider = Arc<dyn Fn() -> SourceLogins + Send + Sync>;
+
+fn cfg_jira<'a>(
+    cfg: &'a FactoryConfig,
+    pick: fn(&'a crate::config::JiraSource) -> &'a String,
+) -> String {
+    cfg.queue
+        .sources
+        .iter()
+        .find_map(|s| match s {
+            Source::Jira(j) => Some(pick(j).clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn cfg_jira_in_progress(cfg: &FactoryConfig) -> String {
+    cfg_jira(cfg, |j| &j.statuses.in_progress)
+}
+
+fn cfg_jira_in_review(cfg: &FactoryConfig) -> String {
+    cfg_jira(cfg, |j| &j.statuses.in_review)
+}
+
+fn cfg_jira_done(cfg: &FactoryConfig) -> String {
+    cfg_jira(cfg, |j| &j.statuses.done)
+}
 
 /// A source as people read it.
 pub fn source_name(s: &Source) -> String {
@@ -304,6 +332,7 @@ impl Factory {
             stops: Mutex::new(HashMap::new()),
             syncs: Mutex::new(HashMap::new()),
             logins: Mutex::new(None),
+            http: Mutex::new(None),
         })
     }
 
@@ -475,11 +504,27 @@ impl Factory {
         *self.logins.lock().expect("logins lock") = Some(provider);
     }
 
-    /// [`Factory::sync`] over HTTPS with the host's logins. Blocks.
-    pub fn sync_now(&self, repo: &Path) -> Result<SyncReport, FactoryError> {
+    /// Replaces HTTPS for GitHub and Jira calls (tests).
+    pub fn set_http(&self, http: Arc<dyn Http>) {
+        *self.http.lock().expect("http lock") = Some(http);
+    }
+
+    fn http(&self) -> Arc<dyn Http> {
+        self.http
+            .lock()
+            .expect("http lock")
+            .clone()
+            .unwrap_or_else(|| Arc::new(sources::UreqHttp::default()))
+    }
+
+    fn source_logins(&self) -> SourceLogins {
         let provider = self.logins.lock().expect("logins lock").clone();
-        let logins = provider.map(|p| p()).unwrap_or_else(SourceLogins::from_env);
-        self.sync(repo, &logins, &sources::UreqHttp::default())
+        provider.map(|p| p()).unwrap_or_else(SourceLogins::from_env)
+    }
+
+    /// [`Factory::sync`] with the host's logins. Blocks.
+    pub fn sync_now(&self, repo: &Path) -> Result<SyncReport, FactoryError> {
+        self.sync(repo, &self.source_logins(), self.http().as_ref())
     }
 
     /// The last sync of `repo` in this process, if any.
@@ -602,12 +647,222 @@ impl Factory {
                 by,
             },
             DecisionKind::Reject => ItemEvent::Reject {
-                note,
+                note: note.clone(),
                 by,
                 requeue: req.requeue,
             },
         };
-        self.apply(&req.item, ev)
+        let item = self.apply(&req.item, ev)?;
+        // The code host and the source follow the decision. Blocks for the
+        // merge, so callers on a UI thread should run this off it.
+        let cfg = load_config(Path::new(&item.repo))?;
+        Ok(match req.decision {
+            DecisionKind::Approve => self.merge_pr(&item, &cfg),
+            kind => {
+                self.tell_review(&item, &cfg, kind, req.note.as_deref(), req.requeue);
+                item
+            }
+        })
+    }
+
+    /// Opens (or updates) the item's pull request after a passing loop and
+    /// tells the source. Leaves a note on the item when it cannot.
+    pub fn open_review(&self, id: &ItemId) -> Result<Item, FactoryError> {
+        let item = self.store().get(id)?;
+        let cfg = load_config(Path::new(&item.repo))?;
+        let branch = crate::runner::item_branch(&cfg, &item);
+        let opened = self.try_open_review(&item, &cfg, &branch);
+        let item = match opened {
+            Ok(url) => {
+                let item = self.store().set_review(id, Some(&url), None)?;
+                self.jira(
+                    &item,
+                    &cfg,
+                    Some(&cfg_jira_in_review(&cfg)),
+                    Some(format!(
+                        "AgentScope opened a pull request for this issue: {url}"
+                    )),
+                );
+                item
+            }
+            Err(note) => {
+                tracing::warn!(item = %id, "no pull request: {note}");
+                self.store().set_review(id, None, Some(&note))?
+            }
+        };
+        self.publish(&item);
+        Ok(item)
+    }
+
+    fn try_open_review(
+        &self,
+        item: &Item,
+        cfg: &FactoryConfig,
+        branch: &str,
+    ) -> Result<String, String> {
+        let on_branch = format!("The change is on branch {branch}.");
+        if cfg.code_host.kind == crate::config::CodeHostKind::Gitlab {
+            return Err(format!(
+                "GitLab merge requests are not supported yet. {on_branch}"
+            ));
+        }
+        let repo = Path::new(&item.repo);
+        let slug = sources::github_slug(repo).ok_or_else(|| {
+            format!(
+                "The repo's origin is not on GitHub, so no pull request was opened. {on_branch}"
+            )
+        })?;
+        let token = self.source_logins().github_token.ok_or_else(|| {
+            format!("No GitHub login: sign in with gh or save a token in Settings, then open the PR again. {on_branch}")
+        })?;
+        review::push_branch(repo, branch)?;
+        let live = self.live.lock().expect("live lock").get(&item.id).cloned();
+        let last = live
+            .as_ref()
+            .and_then(|l| l.tries.last())
+            .map(|t| &t.report);
+        let facts = review::ReviewFacts {
+            max_tries: cfg.loops.max_tries,
+            checks_passed: last.map_or(0, |r| r.checks.iter().filter(|c| c.passed).count()),
+            checks_total: last.map_or(0, |r| r.checks.len()),
+            cost_usd: live.map_or(0.0, |l| l.spent_usd),
+            harness: match cfg.loops.harness {
+                crate::config::Harness::ClaudeCode => "claude-code".into(),
+                crate::config::Harness::Codex => "codex".into(),
+            },
+        };
+        let req = review::PrRequest {
+            head: branch,
+            base: &cfg.code_host.base_branch,
+            title: review::pr_title(item),
+            body: review::pr_body(item, &slug, &facts),
+            draft: cfg.code_host.draft,
+            labels: &cfg.code_host.labels,
+        };
+        review::github_open_pr(self.http().as_ref(), &token, &slug, &req).map(|pr| pr.url)
+    }
+
+    /// Squash-merges the item's PR after an approve: shipped, or needs you
+    /// with the reason.
+    fn merge_pr(&self, item: &Item, cfg: &FactoryConfig) -> Item {
+        let result = (|| {
+            let url = item
+                .review_url
+                .as_deref()
+                .ok_or("no pull request was opened, so there is nothing to merge; merge the branch yourself, then close the item")?;
+            let number =
+                review::pr_number(url).ok_or("the review link is not a GitHub pull request")?;
+            let slug = sources::github_slug(Path::new(&item.repo))
+                .ok_or("the repo's origin is not on GitHub")?;
+            let token = self
+                .source_logins()
+                .github_token
+                .ok_or("no GitHub login to merge with")?;
+            review::github_merge(self.http().as_ref(), &token, &slug, number, &item.title)
+                .map(|_| url.to_string())
+                .map_err(|e| e.to_string())
+        })();
+        let (event, note) = match &result {
+            Ok(_) => (ItemEvent::MergeSucceeded, None),
+            Err(reason) => (
+                ItemEvent::MergeFailed {
+                    reason: reason.clone(),
+                },
+                Some(format!("Merge failed: {reason}")),
+            ),
+        };
+        let mut out = self.apply(&item.id, event).unwrap_or_else(|_| item.clone());
+        if let Some(n) = note {
+            if let Ok(i) = self.store().set_review(&item.id, None, Some(&n)) {
+                out = i;
+            }
+        }
+        if let Ok(url) = &result {
+            self.jira(
+                &out,
+                cfg,
+                Some(&cfg_jira_done(cfg)),
+                Some(format!("Merged: {url}")),
+            );
+        }
+        self.publish(&out);
+        out
+    }
+
+    /// Comments on the PR and the Jira issue for changes and rejects, and
+    /// closes the PR on a final reject.
+    fn tell_review(
+        &self,
+        item: &Item,
+        cfg: &FactoryConfig,
+        kind: DecisionKind,
+        note: Option<&str>,
+        requeue: bool,
+    ) {
+        let note = note.map(str::trim).filter(|n| !n.is_empty());
+        let text = match (kind, note) {
+            (DecisionKind::Changes, Some(n)) => {
+                format!("Changes requested in AgentScope: {n}\n\nThe factory will run another try.")
+            }
+            (DecisionKind::Reject, Some(n)) => format!("Rejected in AgentScope: {n}"),
+            (DecisionKind::Reject, None) => "Rejected in AgentScope.".into(),
+            _ => return,
+        };
+        let pr = item.review_url.as_deref().and_then(review::pr_number);
+        let slug = sources::github_slug(Path::new(&item.repo));
+        let token = self.source_logins().github_token;
+        if let (Some(n), Some(slug), Some(token)) = (pr, slug, token) {
+            let http = self.http();
+            if let Err(e) = review::github_comment(http.as_ref(), &token, &slug, n, &text) {
+                tracing::warn!("could not comment on the PR: {e}");
+            }
+            if kind == DecisionKind::Reject && !requeue {
+                if let Err(e) = review::github_close_pr(http.as_ref(), &token, &slug, n) {
+                    tracing::warn!("could not close the PR: {e}");
+                }
+            }
+        }
+        self.jira(item, cfg, None, Some(text));
+    }
+
+    /// Moves the item's Jira issue to `status` and adds `comment`, when the
+    /// item came from Jira and a login exists. Never fails the caller.
+    fn jira(
+        &self,
+        item: &Item,
+        cfg: &FactoryConfig,
+        status: Option<&str>,
+        comment: Option<String>,
+    ) {
+        if item.source != SourceKind::Jira {
+            return;
+        }
+        let Some(src) = cfg.queue.sources.iter().find_map(|s| match s {
+            Source::Jira(j) => Some(j),
+            _ => None,
+        }) else {
+            return;
+        };
+        let logins = self.source_logins();
+        let Some(login) = logins.jira_for(&src.site) else {
+            return;
+        };
+        let http = self.http();
+        if let Some(to) = status {
+            match review::jira_transition(http.as_ref(), login, src, &item.source_ref, to) {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::info!(key = %item.source_ref, "Jira has no transition to {to}")
+                }
+                Err(e) => tracing::warn!(key = %item.source_ref, "Jira transition failed: {e}"),
+            }
+        }
+        if let (true, Some(text)) = (src.comment, comment) {
+            if let Err(e) = review::jira_comment(http.as_ref(), login, src, &item.source_ref, &text)
+            {
+                tracing::warn!(key = %item.source_ref, "Jira comment failed: {e}");
+            }
+        }
     }
 
     /// Sends a `needs_you` item back to the queue.
@@ -716,6 +971,9 @@ impl Factory {
                 running: true,
             },
         );
+        if let Ok(item) = self.store().get(id) {
+            self.jira(&item, cfg, Some(&cfg_jira_in_progress(cfg)), None);
+        }
         let runner = Runner {
             store: &self.store,
             cfg,
@@ -733,11 +991,16 @@ impl Factory {
         if let Some(live) = self.live.lock().expect("live lock").get_mut(id) {
             live.running = false;
         }
+        let result = result?;
+        // A passing loop gets its pull request before the person looks.
+        if result.state == ItemState::InReview {
+            return self.open_review(id);
+        }
         // One last item event so watchers see the loop has let go.
         if let Ok(item) = self.store().get(id) {
             self.publish(&item);
         }
-        Ok(result?)
+        Ok(result)
     }
 
     fn record(&self, p: &Progress) {

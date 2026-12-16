@@ -249,3 +249,145 @@ fn live_state_diff_and_stop() {
     let last = f.get(&second.id).unwrap().history.pop().unwrap();
     assert!(format!("{:?}", last.event).contains("stopped by you"));
 }
+
+/// Fake GitHub: answers by method and URL suffix, records every call.
+struct FakeGithub {
+    calls: Mutex<Vec<(String, String, Option<serde_json::Value>)>>,
+}
+
+impl agentscope_factory::sources::Http for FakeGithub {
+    fn send(
+        &self,
+        m: &str,
+        url: &str,
+        _h: &[(&str, String)],
+        b: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((m.into(), url.into(), b.cloned()));
+        use serde_json::json;
+        Ok(match (m, url) {
+            ("GET", u) if u.contains("/pulls?state=open") => json!([]),
+            ("POST", u) if u.ends_with("/pulls") => {
+                json!({"number": 12, "html_url": "https://github.com/acme/billing/pull/12"})
+            }
+            ("PUT", u) if u.ends_with("/pulls/12/merge") => json!({"merged": true}),
+            _ => json!({}),
+        })
+    }
+}
+
+#[test]
+fn a_passing_loop_opens_a_pr_and_approve_merges_it() {
+    let _g = LOCK.lock().unwrap();
+    let r = repo(3);
+    let remote = tempfile::tempdir().unwrap();
+    git(remote.path(), &["init", "-q", "--bare"]);
+    git(
+        r.path(),
+        &["remote", "add", "origin", "git@github.com:acme/billing.git"],
+    );
+    // Pushes go to the local bare repo; the fetch URL still names GitHub.
+    git(
+        r.path(),
+        &[
+            "config",
+            "remote.origin.pushurl",
+            &remote.path().to_string_lossy(),
+        ],
+    );
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path());
+    let data = tempfile::tempdir().unwrap();
+    let f = Factory::open(data.path()).unwrap();
+    let gh = std::sync::Arc::new(FakeGithub {
+        calls: Mutex::new(Vec::new()),
+    });
+    f.set_http(gh.clone());
+    f.set_logins(std::sync::Arc::new(|| {
+        agentscope_factory::sources::SourceLogins {
+            github_token: Some("t".into()),
+            ..Default::default()
+        }
+    }));
+    let item = add(&f, r.path());
+
+    let done = f.run_blocking(Some(&item.id), None, |_| {}).unwrap();
+    assert_eq!(done.state, ItemState::InReview);
+    assert_eq!(
+        done.review_url.as_deref(),
+        Some("https://github.com/acme/billing/pull/12")
+    );
+    assert_eq!(done.review_note, None);
+    let branches = git(remote.path(), &["branch", "--list"]);
+    assert!(branches.contains("factory/"), "pushed: {branches}");
+    {
+        let calls = gh.calls.lock().unwrap();
+        let open = calls
+            .iter()
+            .find(|c| c.0 == "POST" && c.1.ends_with("/pulls"))
+            .unwrap();
+        let body = open.2.as_ref().unwrap();
+        assert_eq!(body["base"], "main");
+        assert!(body["body"]
+            .as_str()
+            .unwrap()
+            .contains("<!-- agentscope:factory v1 -->"));
+    }
+
+    let shipped = f
+        .decide(DecisionRequest {
+            item: item.id.clone(),
+            decision: DecisionKind::Approve,
+            note: None,
+            by: None,
+            requeue: false,
+        })
+        .unwrap();
+    assert_eq!(shipped.state, ItemState::Shipped);
+    assert!(gh
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.0 == "PUT" && c.1.ends_with("/pulls/12/merge")));
+}
+
+#[test]
+fn without_github_the_item_says_why_and_approve_needs_you() {
+    let _g = LOCK.lock().unwrap();
+    let r = repo(3);
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path());
+    let data = tempfile::tempdir().unwrap();
+    let f = Factory::open(data.path()).unwrap();
+    let item = add(&f, r.path());
+    let done = f.run_blocking(Some(&item.id), None, |_| {}).unwrap();
+    assert_eq!(done.state, ItemState::InReview);
+    assert!(done.review_url.is_none());
+    assert!(
+        done.review_note
+            .as_deref()
+            .unwrap()
+            .contains("not on GitHub"),
+        "{:?}",
+        done.review_note
+    );
+    let after = f
+        .decide(DecisionRequest {
+            item: item.id.clone(),
+            decision: DecisionKind::Approve,
+            note: None,
+            by: None,
+            requeue: false,
+        })
+        .unwrap();
+    assert_eq!(after.state, ItemState::NeedsYou);
+    assert!(after
+        .review_note
+        .as_deref()
+        .unwrap()
+        .contains("merge the branch yourself"));
+}

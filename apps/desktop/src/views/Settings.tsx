@@ -621,7 +621,7 @@ function WorkSourcesSection() {
         </div>
         <p className="text-[11.5px] text-muted">
           AgentScope uses the GitHub CLI&apos;s login when <Code>gh</Code> is signed in. Or save a fine-grained token with
-          read access to issues.
+          read and write access to contents, issues and pull requests.
         </p>
         <form
           className="flex gap-2"

@@ -8,6 +8,7 @@ import {
   CircleX,
   ExternalLink,
   FileDiff,
+  GitPullRequest,
   GitBranch,
   MessageSquare,
   Play,
@@ -46,6 +47,7 @@ import {
   useFactoryDiff,
   useFactoryItem,
   useFactoryLessons,
+  useOpenReview,
   useFactoryRepos,
   useRequeue,
   useRunItem,
@@ -157,7 +159,7 @@ export function FactoryItem({
 
       <div className="grid grid-cols-[minmax(0,1fr)_300px] gap-5">
         <div className="flex min-w-0 flex-col gap-5">
-          {item.state === "in_review" && <ReviewGate id={item.id} />}
+          {item.state === "in_review" && <ReviewGate item={item} />}
           {item.state === "needs_you" && <NeedsYou detail={detail.data} />}
 
           {(item.body || item.acceptance.length > 0) && (
@@ -502,8 +504,11 @@ function TryCard({ number, report }: { number: number; report: TryReport }) {
   );
 }
 
-function ReviewGate({ id }: { id: string }) {
+function ReviewGate({ item }: { item: ItemDetail["item"] }) {
+  const id = item.id;
   const decide = useDecide();
+  const reopen = useOpenReview();
+  const pr = item.review_url?.match(/\/pull\/(\d+)/)?.[1];
   const [note, setNote] = useState("");
   const send = (decision: DecisionKind) =>
     decide.mutate({
@@ -518,10 +523,34 @@ function ReviewGate({ id }: { id: string }) {
       <div className="flex items-center gap-2">
         <Dot tone="warn" />
         <p className="text-[13px] font-bold text-ink">Ready for your review</p>
+        {item.review_url && (
+          <a
+            href={item.review_url}
+            target="_blank"
+            rel="noreferrer"
+            className="ml-auto inline-flex items-center gap-1 text-[12px] font-semibold text-accent-text hover:underline"
+          >
+            <GitPullRequest size={13} aria-hidden />
+            {pr ? `Pull request #${pr}` : "Pull request"}
+            <ExternalLink size={11} aria-hidden />
+          </a>
+        )}
       </div>
+      {item.review_note && (
+        <Notice tone="warn" icon={TriangleAlert}>
+          <div className="flex items-start gap-3">
+            <span className="flex-1">{item.review_note}</span>
+            <Button size="sm" icon={GitPullRequest} disabled={reopen.isPending} onClick={() => reopen.mutate(id)}>
+              {reopen.isPending ? "Opening…" : "Open PR again"}
+            </Button>
+          </div>
+          {reopen.isError && <p className="mt-1">{reopen.error.message}</p>}
+        </Notice>
+      )}
       <p className="text-[12px] text-muted">
-        Every check passed. Read the changes below, then approve, ask for
-        changes (the note goes into the next try), or reject.
+        Every check passed. Read the changes below, then approve (squash-merges
+        the pull request), ask for changes (the note goes into the next try and
+        onto the PR), or reject (closes the PR).
       </p>
       <textarea
         rows={3}
@@ -554,7 +583,11 @@ function ReviewGate({ id }: { id: string }) {
           disabled={decide.isPending}
           onClick={() => send("approve")}
         >
-          Approve
+          {decide.isPending && decide.variables?.decision === "approve"
+            ? "Merging…"
+            : item.review_url
+              ? "Approve and merge"
+              : "Approve"}
         </Button>
       </div>
     </Card>

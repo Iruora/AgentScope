@@ -27,7 +27,8 @@ pub enum StoreError {
     Corrupt(String),
 }
 
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
     CREATE TABLE factory_item (
         id          TEXT PRIMARY KEY,
         repo        TEXT NOT NULL,
@@ -59,7 +60,12 @@ const MIGRATIONS: &[&str] = &[r#"
         detail      TEXT NOT NULL
     );
     CREATE INDEX factory_event_item ON factory_event (item_id, seq);
-"#];
+"#,
+    r#"
+    ALTER TABLE factory_item ADD COLUMN review_url TEXT;
+    ALTER TABLE factory_item ADD COLUMN review_note TEXT;
+"#,
+];
 
 /// One recorded change of an item.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -325,6 +331,24 @@ impl FactoryStore {
         self.get(id)
     }
 
+    /// Records the item's pull request (or why none could be opened or
+    /// merged). `url: None` keeps the URL already stored.
+    pub fn set_review(
+        &mut self,
+        id: &ItemId,
+        url: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<Item, StoreError> {
+        let n = self.conn.execute(
+            "UPDATE factory_item SET review_url = COALESCE(?2, review_url), review_note = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id.0, url, note, Utc::now().to_rfc3339()],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(id.0.clone()));
+        }
+        self.get(id)
+    }
+
     /// An item's history, oldest first.
     pub fn events(&self, id: &ItemId) -> Result<Vec<StoredEvent>, StoreError> {
         let mut stmt = self.conn.prepare(
@@ -361,7 +385,7 @@ impl FactoryStore {
 }
 
 const COLS: &str = "id, repo, source, source_ref, title, kind, priority, body, acceptance, labels, link, state, tries,
-    claimed_by, created_at, updated_at";
+    claimed_by, created_at, updated_at, review_url, review_note";
 
 fn json<T: Serialize>(v: &T) -> String {
     serde_json::to_string(v).expect("serializable")
@@ -391,6 +415,7 @@ fn row_to_item(r: &Row<'_>) -> rusqlite::Result<Result<Item, StoreError>> {
     let labels: String = r.get(9)?;
     let created: String = r.get(14)?;
     let updated: String = r.get(15)?;
+    let (review_url, review_note) = (r.get(16)?, r.get(17)?);
     let (id, repo, source_ref, title, priority, body, link, tries, claimed_by) = (
         r.get(0)?,
         r.get(1)?,
@@ -420,6 +445,8 @@ fn row_to_item(r: &Row<'_>) -> rusqlite::Result<Result<Item, StoreError>> {
             state: state(&st)?,
             tries,
             claimed_by,
+            review_url,
+            review_note,
             created_at: time(&created)?,
             updated_at: time(&updated)?,
         })

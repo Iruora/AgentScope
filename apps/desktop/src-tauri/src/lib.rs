@@ -121,6 +121,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             factory::factory_run,
             factory::factory_stop,
             factory::factory_decide,
+            factory::factory_open_review,
             factory::factory_requeue,
             factory::factory_close,
             factory::factory_lessons,

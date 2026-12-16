@@ -59,6 +59,8 @@ fn item() -> Item {
         state: ItemState::Acting,
         tries: 1,
         claimed_by: None,
+        review_url: None,
+        review_note: None,
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
     }

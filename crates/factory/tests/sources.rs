@@ -28,7 +28,13 @@ impl FakeHttp {
 }
 
 impl Http for FakeHttp {
-    fn get(&self, url: &str, _h: &[(&str, String)]) -> Result<Value, String> {
+    fn send(
+        &self,
+        _m: &str,
+        url: &str,
+        _h: &[(&str, String)],
+        _b: Option<&Value>,
+    ) -> Result<Value, String> {
         let r = self.routes.lock().unwrap();
         r.iter()
             .find(|(p, _)| url.starts_with(p.as_str()))
