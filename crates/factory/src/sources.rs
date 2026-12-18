@@ -28,6 +28,9 @@ pub struct SourceLogins {
     pub github_token: Option<String>,
     /// Jira Cloud logins by site URL (`https://acme.atlassian.net`).
     pub jira: BTreeMap<String, JiraLogin>,
+    /// GitLab personal access tokens by server (`gitlab.com`). `*` serves
+    /// any server.
+    pub gitlab: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +51,21 @@ impl SourceLogins {
             .map(|(_, l)| l)
     }
 
+    /// The token for a code host: GitHub's, or the GitLab server's.
+    pub fn token_for(&self, host: &crate::host::Host) -> Option<String> {
+        match host {
+            crate::host::Host::Github { .. } => self.github_token.clone(),
+            crate::host::Host::Gitlab { .. } => {
+                let d = host.domain();
+                self.gitlab
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(&d))
+                    .or_else(|| self.gitlab.iter().find(|(k, _)| k.as_str() == "*"))
+                    .map(|(_, t)| t.clone())
+            }
+        }
+    }
+
     /// Logins from the environment, for the CLI and CI: `GITHUB_TOKEN` or
     /// `GH_TOKEN`, else the `gh` CLI's login; `JIRA_EMAIL` with
     /// `JIRA_API_TOKEN` for any Jira site.
@@ -58,7 +76,11 @@ impl SourceLogins {
                 .or_else(|| var("GH_TOKEN"))
                 .or_else(gh_token),
             jira: BTreeMap::new(),
+            gitlab: BTreeMap::new(),
         };
+        if let Some(t) = var("GITLAB_TOKEN") {
+            logins.gitlab.insert("*".into(), t);
+        }
         if let (Some(email), Some(token)) = (var("JIRA_EMAIL"), var("JIRA_API_TOKEN")) {
             logins.jira.insert("*".into(), JiraLogin { email, token });
         }
@@ -214,35 +236,69 @@ pub fn gh_token() -> Option<String> {
 
 /// `owner/name` of the repo's `origin` on github.com.
 pub fn github_slug(repo: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["remote", "get-url", "origin"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    slug_from_remote(String::from_utf8_lossy(&out.stdout).trim())
+    slug_from_remote(&crate::host::origin_url(repo)?)
 }
 
 fn slug_from_remote(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("git@github.com:")
-        .or_else(|| url.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| url.strip_prefix("https://github.com/"))
-        .or_else(|| url.strip_prefix("http://github.com/"))
-        .or_else(|| {
-            // https://user@github.com/owner/name
-            let at = url.find("@github.com/")?;
-            url.starts_with("https://")
-                .then(|| &url[at + "@github.com/".len()..])
-        })?;
-    let rest = rest.trim_end_matches('/').trim_end_matches(".git");
-    let mut parts = rest.split('/');
-    let (owner, name) = (parts.next()?, parts.next()?);
-    (!owner.is_empty() && !name.is_empty() && parts.next().is_none())
-        .then(|| format!("{owner}/{name}"))
+    match crate::host::from_remote(url, &crate::config::CodeHost::default()) {
+        Ok(crate::host::Host::Github { slug }) => Some(slug),
+        _ => None,
+    }
+}
+
+/// Open issues of a GitLab project that carry `label`.
+pub fn fetch_gitlab(
+    http: &dyn Http,
+    base: &str,
+    project: &str,
+    label: &str,
+    token: Option<&str>,
+) -> Result<Vec<NewItem>, String> {
+    let mut headers = vec![("Accept", "application/json".to_string())];
+    if let Some(t) = token {
+        headers.push(("PRIVATE-TOKEN", t.to_string()));
+    }
+    let mut out = Vec::new();
+    for page in 1..=MAX_PAGES {
+        let url = format!(
+            "{}/api/v4/projects/{}/issues?state=opened&labels={}&per_page=100&page={page}",
+            base.trim_end_matches('/'),
+            encode(project),
+            encode(label)
+        );
+        let list = http.get(&url, &headers)?;
+        let issues = list
+            .as_array()
+            .ok_or("GitLab sent something other than a list")?;
+        for issue in issues {
+            let labels: Vec<String> = issue["labels"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|l| l.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let body = issue["description"]
+                .as_str()
+                .unwrap_or("")
+                .replace("\r\n", "\n");
+            out.push(NewItem {
+                source: SourceKind::Gitlab,
+                source_ref: format!("{project}#{}", issue["iid"].as_u64().unwrap_or(0)),
+                title: issue["title"].as_str().unwrap_or("").trim().to_string(),
+                kind: kind_from_labels(&labels),
+                acceptance: acceptance_from_text(&body),
+                body,
+                labels,
+                link: issue["web_url"].as_str().map(str::to_string),
+            });
+        }
+        if issues.len() < 100 {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Open issues of `slug` that carry `label`. Pull requests are skipped.
@@ -527,8 +583,8 @@ fn list_item(t: &str) -> Option<String> {
     (!rest.is_empty()).then(|| rest.to_string())
 }
 
-/// Percent-encodes a query value.
-fn encode(s: &str) -> String {
+/// Percent-encodes a query value or a GitLab project path.
+pub(crate) fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
@@ -716,5 +772,64 @@ mod tests {
         );
         assert!(l.jira_for("https://acme.atlassian.net").is_some());
         assert!(l.jira_for("https://other.atlassian.net").is_none());
+    }
+
+    #[test]
+    fn gitlab_issues_become_items() {
+        struct Fake;
+        impl Http for Fake {
+            fn send(
+                &self,
+                _m: &str,
+                url: &str,
+                h: &[(&str, String)],
+                _b: Option<&Value>,
+            ) -> Result<Value, String> {
+                assert_eq!(
+                    url,
+                    "https://gitlab.acme.com/api/v4/projects/team%2Fsub%2Fapp/issues?state=opened&labels=factory&per_page=100&page=1"
+                );
+                assert!(h.iter().any(|(k, v)| *k == "PRIVATE-TOKEN" && v == "tok"));
+                Ok(serde_json::json!([{
+                    "iid": 4,
+                    "title": " Fix the export ",
+                    "description": "Broken.\r\n\n## Acceptance\n- CSV opens\n",
+                    "labels": ["factory", "bug"],
+                    "web_url": "https://gitlab.acme.com/team/sub/app/-/issues/4"
+                }]))
+            }
+        }
+        let items = fetch_gitlab(
+            &Fake,
+            "https://gitlab.acme.com/",
+            "team/sub/app",
+            "factory",
+            Some("tok"),
+        )
+        .unwrap();
+        assert_eq!(items.len(), 1);
+        let i = &items[0];
+        assert_eq!(i.source, SourceKind::Gitlab);
+        assert_eq!(i.source_ref, "team/sub/app#4");
+        assert_eq!(i.title, "Fix the export");
+        assert_eq!(i.kind, crate::item::ItemKind::Bug);
+        assert_eq!(
+            i.link.as_deref(),
+            Some("https://gitlab.acme.com/team/sub/app/-/issues/4")
+        );
+    }
+
+    #[test]
+    fn gitlab_tokens_by_server_then_any() {
+        let mut l = SourceLogins::default();
+        let host = crate::host::Host::Gitlab {
+            base: "https://gitlab.acme.com".into(),
+            project: "a/b".into(),
+        };
+        assert_eq!(l.token_for(&host), None);
+        l.gitlab.insert("*".into(), "any".into());
+        assert_eq!(l.token_for(&host).as_deref(), Some("any"));
+        l.gitlab.insert("GitLab.acme.com".into(), "mine".into());
+        assert_eq!(l.token_for(&host).as_deref(), Some("mine"));
     }
 }

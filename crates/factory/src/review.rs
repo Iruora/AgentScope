@@ -11,6 +11,7 @@ use std::process::Command;
 use serde_json::{json, Value};
 
 use crate::config::JiraSource;
+use crate::host::Host;
 use crate::item::{Item, SourceKind};
 use crate::sources::{basic_auth, Http, JiraLogin};
 
@@ -174,7 +175,184 @@ pub fn github_close_pr(
     .map(|_| ())
 }
 
-/// The PR number at the end of a GitHub PR URL.
+fn gl_headers(token: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("Accept", "application/json".into()),
+        ("PRIVATE-TOKEN", token.to_string()),
+    ]
+}
+
+fn gl_mrs(base: &str, project: &str) -> String {
+    format!(
+        "{}/api/v4/projects/{}/merge_requests",
+        base.trim_end_matches('/'),
+        encode(project)
+    )
+}
+
+/// Opens the merge request, or returns the open one for `head` and
+/// refreshes its title and description. A draft gets GitLab's `Draft:`
+/// title prefix.
+pub fn gitlab_open_mr(
+    http: &dyn Http,
+    token: &str,
+    base: &str,
+    project: &str,
+    req: &PrRequest<'_>,
+) -> Result<OpenedPr, String> {
+    let h = gl_headers(token);
+    let mrs = gl_mrs(base, project);
+    let title = if req.draft {
+        format!("Draft: {}", req.title)
+    } else {
+        req.title.clone()
+    };
+    let existing = http.get(
+        &format!("{mrs}?state=opened&source_branch={}", encode(req.head)),
+        &h,
+    )?;
+    let mr = match existing.as_array().and_then(|a| a.first()) {
+        Some(mr) => {
+            let iid = mr["iid"].as_u64().unwrap_or(0);
+            http.send(
+                "PUT",
+                &format!("{mrs}/{iid}"),
+                &h,
+                Some(&json!({ "title": title, "description": req.body })),
+            )?
+        }
+        None => http.send(
+            "POST",
+            &mrs,
+            &h,
+            Some(&json!({
+                "source_branch": req.head,
+                "target_branch": req.base,
+                "title": title,
+                "description": req.body,
+                "labels": req.labels.join(","),
+                "remove_source_branch": true,
+            })),
+        )?,
+    };
+    Ok(OpenedPr {
+        number: mr["iid"]
+            .as_u64()
+            .ok_or("GitLab sent no merge request number")?,
+        url: mr["web_url"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+/// Squash-merges the merge request.
+pub fn gitlab_merge(
+    http: &dyn Http,
+    token: &str,
+    base: &str,
+    project: &str,
+    iid: u64,
+    title: &str,
+) -> Result<(), String> {
+    let r = http.send(
+        "PUT",
+        &format!("{}/{iid}/merge", gl_mrs(base, project)),
+        &gl_headers(token),
+        Some(&json!({ "squash": true, "squash_commit_message": format!("{title} (!{iid})") })),
+    )?;
+    match r["state"].as_str() {
+        Some("merged") | None => Ok(()),
+        Some(other) => Err(format!("GitLab left the merge request {other}")),
+    }
+}
+
+pub fn gitlab_note(
+    http: &dyn Http,
+    token: &str,
+    base: &str,
+    project: &str,
+    iid: u64,
+    body: &str,
+) -> Result<(), String> {
+    http.send(
+        "POST",
+        &format!("{}/{iid}/notes", gl_mrs(base, project)),
+        &gl_headers(token),
+        Some(&json!({ "body": body })),
+    )
+    .map(|_| ())
+}
+
+pub fn gitlab_close_mr(
+    http: &dyn Http,
+    token: &str,
+    base: &str,
+    project: &str,
+    iid: u64,
+) -> Result<(), String> {
+    http.send(
+        "PUT",
+        &format!("{}/{iid}", gl_mrs(base, project)),
+        &gl_headers(token),
+        Some(&json!({ "state_event": "close" })),
+    )
+    .map(|_| ())
+}
+
+/// Opens or refreshes the review on whichever host the repo lives on.
+pub fn open_request(
+    http: &dyn Http,
+    host: &Host,
+    token: &str,
+    req: &PrRequest<'_>,
+) -> Result<OpenedPr, String> {
+    match host {
+        Host::Github { slug } => github_open_pr(http, token, slug, req),
+        Host::Gitlab { base, project } => gitlab_open_mr(http, token, base, project, req),
+    }
+}
+
+pub fn merge_request(
+    http: &dyn Http,
+    host: &Host,
+    token: &str,
+    number: u64,
+    title: &str,
+) -> Result<(), String> {
+    match host {
+        Host::Github { slug } => github_merge(http, token, slug, number, title),
+        Host::Gitlab { base, project } => gitlab_merge(http, token, base, project, number, title),
+    }
+}
+
+pub fn comment_request(
+    http: &dyn Http,
+    host: &Host,
+    token: &str,
+    number: u64,
+    body: &str,
+) -> Result<(), String> {
+    match host {
+        Host::Github { slug } => github_comment(http, token, slug, number, body),
+        Host::Gitlab { base, project } => gitlab_note(http, token, base, project, number, body),
+    }
+}
+
+pub fn close_request(http: &dyn Http, host: &Host, token: &str, number: u64) -> Result<(), String> {
+    match host {
+        Host::Github { slug } => github_close_pr(http, token, slug, number),
+        Host::Gitlab { base, project } => gitlab_close_mr(http, token, base, project, number),
+    }
+}
+
+/// The path issues are closed against: `owner/name` or the GitLab project.
+pub fn host_path(host: &Host) -> &str {
+    match host {
+        Host::Github { slug } => slug,
+        Host::Gitlab { project, .. } => project,
+    }
+}
+
+/// The PR or MR number at the end of its URL
+/// (`.../pull/12`, `.../-/merge_requests/12`).
 pub fn pr_number(url: &str) -> Option<u64> {
     url.trim_end_matches('/').rsplit('/').next()?.parse().ok()
 }
@@ -279,8 +457,9 @@ pub fn pr_title(item: &Item) -> String {
     }
 }
 
-/// The PR body: what the item asked, how to close its issue, and the
-/// machine-readable factory block (section 7.1).
+/// The PR or MR body: what the item asked, how to close its issue, and
+/// the machine-readable factory block (section 7.1). `slug` is the repo's
+/// path on its host.
 pub fn pr_body(item: &Item, slug: &str, facts: &ReviewFacts) -> String {
     let mut out = String::new();
     if !item.body.trim().is_empty() {
@@ -295,7 +474,7 @@ pub fn pr_body(item: &Item, slug: &str, facts: &ReviewFacts) -> String {
         out.push('\n');
     }
     match item.source {
-        SourceKind::Github => {
+        SourceKind::Github | SourceKind::Gitlab => {
             if let Some((issue_slug, n)) = item.source_ref.rsplit_once('#') {
                 if issue_slug.eq_ignore_ascii_case(slug) {
                     out.push_str(&format!("Closes #{n}\n\n"));

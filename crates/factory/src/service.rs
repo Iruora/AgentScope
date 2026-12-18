@@ -270,6 +270,32 @@ fn cfg_jira_in_review(cfg: &FactoryConfig) -> String {
     cfg_jira(cfg, |j| &j.statuses.in_review)
 }
 
+/// "pull request" or "merge request" for the repo's code host.
+fn request_word(cfg: &FactoryConfig) -> &'static str {
+    match cfg.code_host.kind {
+        crate::config::CodeHostKind::Github => "pull request",
+        crate::config::CodeHostKind::Gitlab => "merge request",
+    }
+}
+
+fn host_name(host: &crate::host::Host) -> String {
+    match host {
+        crate::host::Host::Github { .. } => "GitHub".into(),
+        crate::host::Host::Gitlab { .. } => format!("GitLab ({})", host.domain()),
+    }
+}
+
+/// The GitLab project of `repo` for GitLab issue sources: the code host's
+/// server when it is GitLab, else the origin's own host.
+fn gitlab_host(repo: &Path, cfg: &FactoryConfig) -> Result<crate::host::Host, String> {
+    let mut code_host = cfg.code_host.clone();
+    if code_host.kind != crate::config::CodeHostKind::Gitlab {
+        code_host.kind = crate::config::CodeHostKind::Gitlab;
+        code_host.url = None;
+    }
+    crate::host::detect(repo, &code_host)
+}
+
 fn cfg_jira_done(cfg: &FactoryConfig) -> String {
     cfg_jira(cfg, |j| &j.statuses.done)
 }
@@ -407,9 +433,18 @@ impl Factory {
                             )
                         }),
                 ),
-                Source::Gitlab { .. } => (
+                Source::Gitlab { label } => (
                     SourceKind::Gitlab,
-                    Err("GitLab issues are not supported yet".to_string()),
+                    gitlab_host(Path::new(&key), &cfg).and_then(|host| match &host {
+                        crate::host::Host::Gitlab { base, project } => sources::fetch_gitlab(
+                            http,
+                            base,
+                            project,
+                            label,
+                            logins.token_for(&host).as_deref(),
+                        ),
+                        crate::host::Host::Github { .. } => unreachable!(),
+                    }),
                 ),
                 Source::Jira(j) => (
                     SourceKind::Jira,
@@ -680,13 +715,14 @@ impl Factory {
                     &cfg,
                     Some(&cfg_jira_in_review(&cfg)),
                     Some(format!(
-                        "AgentScope opened a pull request for this issue: {url}"
+                        "AgentScope opened a {} for this issue: {url}",
+                        request_word(&cfg)
                     )),
                 );
                 item
             }
             Err(note) => {
-                tracing::warn!(item = %id, "no pull request: {note}");
+                tracing::warn!(item = %id, "no review opened: {note}");
                 self.store().set_review(id, None, Some(&note))?
             }
         };
@@ -701,19 +737,15 @@ impl Factory {
         branch: &str,
     ) -> Result<String, String> {
         let on_branch = format!("The change is on branch {branch}.");
-        if cfg.code_host.kind == crate::config::CodeHostKind::Gitlab {
-            return Err(format!(
-                "GitLab merge requests are not supported yet. {on_branch}"
-            ));
-        }
         let repo = Path::new(&item.repo);
-        let slug = sources::github_slug(repo).ok_or_else(|| {
-            format!(
-                "The repo's origin is not on GitHub, so no pull request was opened. {on_branch}"
-            )
-        })?;
-        let token = self.source_logins().github_token.ok_or_else(|| {
-            format!("No GitHub login: sign in with gh or save a token in Settings, then open the PR again. {on_branch}")
+        let host = crate::host::detect(repo, &cfg.code_host)
+            .map_err(|e| format!("No {} was opened: {e}. {on_branch}", request_word(cfg)))?;
+        let token = self.source_logins().token_for(&host).ok_or_else(|| match &host {
+            crate::host::Host::Github { .. } => format!("No GitHub login: sign in with gh or save a token in Settings, then open the PR again. {on_branch}"),
+            crate::host::Host::Gitlab { .. } => format!(
+                "No GitLab login for {}: save a token in Settings, then open the merge request again. {on_branch}",
+                host.domain()
+            ),
         })?;
         review::push_branch(repo, branch)?;
         let live = self.live.lock().expect("live lock").get(&item.id).cloned();
@@ -735,11 +767,11 @@ impl Factory {
             head: branch,
             base: &cfg.code_host.base_branch,
             title: review::pr_title(item),
-            body: review::pr_body(item, &slug, &facts),
+            body: review::pr_body(item, review::host_path(&host), &facts),
             draft: cfg.code_host.draft,
             labels: &cfg.code_host.labels,
         };
-        review::github_open_pr(self.http().as_ref(), &token, &slug, &req).map(|pr| pr.url)
+        review::open_request(self.http().as_ref(), &host, &token, &req).map(|pr| pr.url)
     }
 
     /// Squash-merges the item's PR after an approve: shipped, or needs you
@@ -749,16 +781,15 @@ impl Factory {
             let url = item
                 .review_url
                 .as_deref()
-                .ok_or("no pull request was opened, so there is nothing to merge; merge the branch yourself, then close the item")?;
-            let number =
-                review::pr_number(url).ok_or("the review link is not a GitHub pull request")?;
-            let slug = sources::github_slug(Path::new(&item.repo))
-                .ok_or("the repo's origin is not on GitHub")?;
+                .ok_or("nothing was opened for review, so there is nothing to merge; merge the branch yourself, then close the item")?;
+            let host = crate::host::detect(Path::new(&item.repo), &cfg.code_host)?;
+            let number = review::pr_number(url)
+                .ok_or_else(|| format!("the review link is not a {}", host.request_word()))?;
             let token = self
                 .source_logins()
-                .github_token
-                .ok_or("no GitHub login to merge with")?;
-            review::github_merge(self.http().as_ref(), &token, &slug, number, &item.title)
+                .token_for(&host)
+                .ok_or_else(|| format!("no {} login to merge with", host_name(&host)))?;
+            review::merge_request(self.http().as_ref(), &host, &token, number, &item.title)
                 .map(|_| url.to_string())
                 .map_err(|e| e.to_string())
         })();
@@ -809,16 +840,18 @@ impl Factory {
             _ => return,
         };
         let pr = item.review_url.as_deref().and_then(review::pr_number);
-        let slug = sources::github_slug(Path::new(&item.repo));
-        let token = self.source_logins().github_token;
-        if let (Some(n), Some(slug), Some(token)) = (pr, slug, token) {
+        let host = crate::host::detect(Path::new(&item.repo), &cfg.code_host).ok();
+        let token = host
+            .as_ref()
+            .and_then(|h| self.source_logins().token_for(h));
+        if let (Some(n), Some(host), Some(token)) = (pr, host, token) {
             let http = self.http();
-            if let Err(e) = review::github_comment(http.as_ref(), &token, &slug, n, &text) {
-                tracing::warn!("could not comment on the PR: {e}");
+            if let Err(e) = review::comment_request(http.as_ref(), &host, &token, n, &text) {
+                tracing::warn!("could not comment on the {}: {e}", host.request_word());
             }
             if kind == DecisionKind::Reject && !requeue {
-                if let Err(e) = review::github_close_pr(http.as_ref(), &token, &slug, n) {
-                    tracing::warn!("could not close the PR: {e}");
+                if let Err(e) = review::close_request(http.as_ref(), &host, &token, n) {
+                    tracing::warn!("could not close the {}: {e}", host.request_word());
                 }
             }
         }
