@@ -516,9 +516,19 @@ function ItemCard({
       )}
 
       {item.state === "in_review" && (
-        <Pill tone="warn" className="self-start">
-          Ready for review
-        </Pill>
+        <div className="flex items-center gap-2">
+          <Pill tone="warn">Ready for review</Pill>
+          {item.review_url && (
+            <span className="truncate text-[10.5px] font-semibold text-accent-text">
+              PR #{item.review_url.match(/\/pull\/(\d+)/)?.[1] ?? ""}
+            </span>
+          )}
+          {item.review_note && !item.review_url && (
+            <span className="truncate text-[10.5px] text-subtle" title={item.review_note}>
+              No PR yet
+            </span>
+          )}
+        </div>
       )}
       {item.state === "needs_you" && (
         <Pill tone="danger" icon={TriangleAlert} className="self-start">

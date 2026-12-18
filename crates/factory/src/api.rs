@@ -92,6 +92,7 @@ pub fn router(factory: Arc<Factory>) -> Router {
         .route("/v1/factory/items/{id}/stop", post(stop))
         .route("/v1/factory/items/{id}/diff", get(diff))
         .route("/v1/factory/items/{id}/close", post(close))
+        .route("/v1/factory/items/{id}/review", post(open_review))
         .route("/v1/factory/run", post(run_next))
         .route("/v1/factory/decision", post(decide))
         .route("/v1/factory/pause", post(pause))
@@ -176,7 +177,19 @@ async fn decide(
     State(f): State<Arc<Factory>>,
     Json(req): Json<DecisionRequest>,
 ) -> Api<crate::Item> {
-    Ok(Json(f.decide(req)?))
+    // Approve merges on the code host: blocking HTTP.
+    let item = tokio::task::spawn_blocking(move || f.decide(req))
+        .await
+        .map_err(|e| FactoryError::BadRequest(format!("decision stopped: {e}")))??;
+    Ok(Json(item))
+}
+
+/// Pushes the branch and opens (or updates) the item's PR.
+async fn open_review(State(f): State<Arc<Factory>>, Path(id): Path<String>) -> Api<crate::Item> {
+    let item = tokio::task::spawn_blocking(move || f.open_review(&ItemId(id)))
+        .await
+        .map_err(|e| FactoryError::BadRequest(format!("stopped: {e}")))??;
+    Ok(Json(item))
 }
 
 async fn pause(State(f): State<Arc<Factory>>) -> Api<crate::service::Status> {

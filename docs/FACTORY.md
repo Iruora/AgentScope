@@ -230,6 +230,18 @@ one back to `queued`.
    comment (`/approve`, `/changes <note>`, `/reject <note>`), and Merge Flow
    (section 9).
 
+As built (Phase 2): GitHub pull requests only. The engine pushes the item's
+branch with the user's git credentials (never forced) and opens or updates
+the PR with a GitHub token (saved in Settings, or the `gh` login). When it
+cannot (no GitHub origin, no login, push refused, GitLab), the item stays in
+review with a note and an **Open PR again** action. Approve squash-merges the
+PR; an approve without a PR, or a failed merge, moves the item to
+`needs_you` with the reason. Request changes and reject comment on the PR,
+and a final reject closes it. Jira issues move to `statuses.in_progress` when
+a loop takes them, `in_review` when the PR opens and `done` on merge, with a
+comment each time (`comment: false` turns comments off). The automated agent
+review (step 2) is not built yet.
+
 ### 7.1 The factory block
 
 Every factory PR or MR body ends with a machine-readable block that other tools
@@ -327,6 +339,7 @@ GitLab by design. The integration keeps it that way.
   | `POST /v1/factory/pause`, `/resume` | Stop or restart starting loops; running loops finish |
   | `GET /v1/factory/lessons?repo=` | The lessons a loop gets |
   | `POST /v1/factory/sync` `{repo}` | Read the repo's GitHub and Jira sources now |
+  | `POST /v1/factory/items/{id}/review` | Push the branch and open or update its PR again |
   | `GET /v1/factory/sync?repo=` | The repo's last sync, or null |
   | `GET /v1/factory/events` | Server-sent events `item`, `loop`, `try` for every step |
 

@@ -129,6 +129,7 @@ export const useRemoveRepo = () =>
   useFactoryMutation((path: string) =>
     unwrap(commands.factoryRemoveRepo(path)),
   );
+export const useOpenReview = () => useFactoryMutation((id: string) => unwrap(commands.factoryOpenReview(id)));
 export const useSyncRepo = () => useFactoryMutation((repo: string) => unwrap(commands.factorySync(repo)));
 export const useSetGithubToken = () =>
   useFactoryMutation((token: string) => unwrap(commands.factorySetGithubToken(token)));

@@ -278,12 +278,26 @@ pub fn factory_stop(state: State<'_, FactoryState>, id: String) -> Result<(), St
 
 #[tauri::command]
 #[specta::specta]
-pub fn factory_decide(
-    app: AppHandle,
-    state: State<'_, FactoryState>,
-    req: DecisionRequest,
-) -> Result<Item, String> {
-    let item = state.get()?.decide(req).map_err(|e| e.to_string())?;
+pub async fn factory_decide(app: AppHandle, req: DecisionRequest) -> Result<Item, String> {
+    let factory = app.state::<FactoryState>().get()?.clone();
+    // Approve merges on GitHub, so keep it off the UI thread.
+    let item = tauri::async_runtime::spawn_blocking(move || factory.decide(req))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    emit(&app, Some(&item.id));
+    Ok(item)
+}
+
+/// Pushes the branch and opens the PR again, after fixing what stopped it.
+#[tauri::command]
+#[specta::specta]
+pub async fn factory_open_review(app: AppHandle, id: String) -> Result<Item, String> {
+    let factory = app.state::<FactoryState>().get()?.clone();
+    let item = tauri::async_runtime::spawn_blocking(move || factory.open_review(&ItemId(id)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
     emit(&app, Some(&item.id));
     Ok(item)
 }

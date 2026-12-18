@@ -50,6 +50,15 @@ pub enum RunnerError {
     NotRunnable { id: String, state: &'static str },
 }
 
+/// The branch an item's loop works on: `factory/APP-12-fix-dates`.
+pub fn item_branch(cfg: &FactoryConfig, item: &Item) -> String {
+    let key = match item.source {
+        SourceKind::App => item.id.as_str()[item.id.as_str().len() - 6..].to_string(),
+        _ => item.source_ref.replace(['/', '#'], "-"),
+    };
+    branch_name(&cfg.code_host.branch_prefix, &key, &item.title)
+}
+
 pub struct Runner<'a> {
     pub store: &'a Mutex<FactoryStore>,
     pub cfg: &'a FactoryConfig,
@@ -102,11 +111,7 @@ impl Runner<'_> {
         };
         emit(self.apply(id, ItemEvent::BuildContext)?, &mut on);
 
-        let key = match item.source {
-            SourceKind::App => item.id.as_str()[item.id.as_str().len() - 6..].to_string(),
-            _ => item.source_ref.replace(['/', '#'], "-"),
-        };
-        let branch = branch_name(&self.cfg.code_host.branch_prefix, &key, &item.title);
+        let branch = item_branch(self.cfg, &item);
         let wt = match Worktree::open(
             self.repo_root,
             &self.worktree_path(id),

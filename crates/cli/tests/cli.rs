@@ -140,11 +140,17 @@ fn init_add_run_and_decide_without_the_app() {
     let (ok, out, _) = e.run(&["factory", "show", &id]);
     assert!(ok && out.contains("verifying -> in_review"), "{out}");
 
+    // The test repo has no GitHub origin, so no PR was opened and approve
+    // cannot merge: the item needs the person, with the reason.
     let done = e.json(&["factory", "decide", &id, "approve", "--json"]);
-    assert_eq!(done["state"], "merging");
+    assert_eq!(done["state"], "needs_you");
+    assert!(done["review_note"]
+        .as_str()
+        .unwrap()
+        .contains("merge the branch yourself"));
 
     let status = e.json(&["factory", "status", "--json"]);
-    assert_eq!(status["counts"]["merging"], 1);
+    assert_eq!(status["counts"]["needs_you"], 1);
     let (ok, _, err) = e.run(&["factory", "pause"]);
     assert!(!ok && err.contains("app running"));
 }

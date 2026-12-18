@@ -88,6 +88,8 @@ export const commands = {
 	factoryRun: (id: string | null, repo: string | null) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_run", { id, repo })),
 	factoryStop: (id: string) => typedError<null, string>(__TAURI_INVOKE("factory_stop", { id })),
 	factoryDecide: (req: DecisionRequest_Deserialize) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_decide", { req })),
+	/**  Pushes the branch and opens the PR again, after fixing what stopped it. */
+	factoryOpenReview: (id: string) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_open_review", { id })),
 	factoryRequeue: (id: string) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_requeue", { id })),
 	factoryClose: (id: string) => typedError<Item_Serialize, string>(__TAURI_INVOKE("factory_close", { id })),
 	factoryLessons: (repo: string) => typedError<Lesson[], string>(__TAURI_INVOKE("factory_lessons", { repo })),
@@ -744,6 +746,10 @@ export type Item_Deserialize = {
 	tries: number,
 	/**  The loop holding the item while it runs. */
 	claimed_by?: string | null,
+	/**  The pull or merge request, once the engine opened one. */
+	review_url?: string | null,
+	/**  Why the PR could not be opened or merged, for the person. */
+	review_note?: string | null,
 	created_at: string,
 	updated_at: string,
 };
@@ -766,6 +772,10 @@ export type Item_Serialize = {
 	tries: number,
 	/**  The loop holding the item while it runs. */
 	claimed_by: string | null,
+	/**  The pull or merge request, once the engine opened one. */
+	review_url: string | null,
+	/**  Why the PR could not be opened or merged, for the person. */
+	review_note: string | null,
 	created_at: string,
 	updated_at: string,
 };
