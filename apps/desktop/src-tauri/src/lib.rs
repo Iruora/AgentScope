@@ -131,12 +131,16 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             factory::factory_set_github_token,
             factory::factory_set_jira_login,
             factory::factory_remove_jira_login,
+            factory::factory_set_gitlab_login,
+            factory::factory_remove_gitlab_login,
+            factory::open_external,
         ])
         .events(collect_events![
             GraphChanged,
             OpenSession,
             updater::UpdateAvailable,
-            factory::FactoryChanged
+            factory::FactoryChanged,
+            factory::OpenFactoryItem
         ])
 }
 
@@ -177,9 +181,12 @@ pub fn run() {
     export_bindings(&builder);
 
     let app = tauri::Builder::default()
+        // With its deep-link feature, a second launch for an
+        // agentscope:// link reaches on_open_url below.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app)
         }))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -190,6 +197,7 @@ pub fn run() {
         .setup(move |app| {
             builder.mount_events(app);
             setup(app.handle())?;
+            setup_deep_links(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -220,6 +228,33 @@ pub fn run() {
 pub(crate) fn remove_ingest_info() {
     if let Some(data_dir) = agentscope_protocol::data_dir() {
         let _ = std::fs::remove_file(agentscope_protocol::ingest_info_path(&data_dir));
+    }
+}
+
+/// Handles `agentscope://item/<id>` links from PR bodies and Merge Flow.
+fn setup_deep_links(app: &AppHandle) {
+    use tauri_plugin_deep_link::DeepLinkExt;
+    // Installers register the scheme on macOS and Windows; Linux and dev
+    // builds register it at runtime.
+    #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
+    if let Err(err) = app.deep_link().register_all() {
+        tracing::warn!(%err, "could not register agentscope:// links");
+    }
+    let handle = app.clone();
+    app.deep_link().on_open_url(move |event| {
+        for url in event.urls() {
+            factory::open_link(&handle, url.as_str());
+        }
+    });
+    if let Ok(Some(urls)) = app.deep_link().get_current() {
+        // The webview may not listen yet at launch; give it a moment.
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            for url in urls {
+                factory::open_link(&handle, url.as_str());
+            }
+        });
     }
 }
 

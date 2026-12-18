@@ -230,17 +230,21 @@ one back to `queued`.
    comment (`/approve`, `/changes <note>`, `/reject <note>`), and Merge Flow
    (section 9).
 
-As built (Phase 2): GitHub pull requests only. The engine pushes the item's
-branch with the user's git credentials (never forced) and opens or updates
-the PR with a GitHub token (saved in Settings, or the `gh` login). When it
-cannot (no GitHub origin, no login, push refused, GitLab), the item stays in
-review with a note and an **Open PR again** action. Approve squash-merges the
-PR; an approve without a PR, or a failed merge, moves the item to
-`needs_you` with the reason. Request changes and reject comment on the PR,
-and a final reject closes it. Jira issues move to `statuses.in_progress` when
-a loop takes them, `in_review` when the PR opens and `done` on merge, with a
-comment each time (`comment: false` turns comments off). The automated agent
-review (step 2) is not built yet.
+As built (Phase 2): the code host comes from the repo's `origin` remote and
+`code_host`. On GitHub the engine opens a pull request with a GitHub token
+(saved in Settings, or the `gh` login); with `code_host.type: gitlab` it opens
+a merge request on the origin's GitLab server (or `code_host.url`) with that
+server's token (saved in Settings, or `GITLAB_TOKEN`). `draft: true` becomes a
+draft PR, or a `Draft:` title on GitLab. The branch is pushed with the
+user's git credentials, never forced. When it cannot open one (no origin, no
+login, push refused), the item stays in review with a note and a **Try
+again** action. Approve squash-merges; an approve with nothing open, or a
+failed merge, moves the item to `needs_you` with the reason. Request changes
+and reject comment on the PR or MR, and a final reject closes it. Jira issues
+move to `statuses.in_progress` when a loop takes them, `in_review` when the
+review opens and `done` on merge, with a comment each time (`comment: false`
+turns comments off). GitLab issues labelled for the factory are a work
+source too. The automated agent review (step 2) is not built yet.
 
 ### 7.1 The factory block
 
@@ -314,6 +318,12 @@ GitLab by design. The integration keeps it that way.
 | Step | AgentScope side | Merge Flow side | Phase |
 | --- | --- | --- | --- |
 | 1. Deep links | Registers `agentscope://item/<id>`; review cards get Open in Merge Flow (`mergeflow://mr/<host>/<project>/<iid>`) | Registers `mergeflow://`; factory MRs get Open loop in AgentScope | 2 |
+
+As built (Phase 2): AgentScope's side of steps 1 and 2. The app registers
+`agentscope://item/<id>` (the factory block's Loop row) and opens that item.
+The review gate of a GitLab item shows **Open in Merge Flow**, which opens
+`mergeflow://mr/<host>/<project>/<iid>`; it needs a Merge Flow version that
+registers the scheme. Merge Flow's side is not built yet.
 | 2. Factory MRs in the queue | Label `factory` and the factory block (7.1) on every MR | Factory badge, Factory sidebar category, factory block in the details modal | 2 |
 | 3. Decisions | Decision API (7.2) | Approve, Request changes, Reject on factory MRs, posted to the local API; disabled when AgentScope is not running | 3 |
 | 4. One reviewer | The automated review can run Merge Flow's reviewer prompt and format | Its saved findings for factory MRs are offered to the brain | 3 |

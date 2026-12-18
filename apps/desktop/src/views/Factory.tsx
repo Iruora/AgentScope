@@ -46,6 +46,7 @@ import {
   useRunItem,
   useSetPaused,
   useSyncRepo,
+  reviewLink,
   type Column,
   type StageStatus,
 } from "../lib/factory";
@@ -520,12 +521,12 @@ function ItemCard({
           <Pill tone="warn">Ready for review</Pill>
           {item.review_url && (
             <span className="truncate text-[10.5px] font-semibold text-accent-text">
-              PR #{item.review_url.match(/\/pull\/(\d+)/)?.[1] ?? ""}
+              {reviewLink(item.review_url)?.short}
             </span>
           )}
           {item.review_note && !item.review_url && (
             <span className="truncate text-[10.5px] text-subtle" title={item.review_note}>
-              No PR yet
+              Not opened yet
             </span>
           )}
         </div>
