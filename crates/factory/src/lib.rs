@@ -8,6 +8,7 @@ pub mod api;
 pub mod attempt;
 pub mod config;
 pub mod harness;
+pub mod host;
 pub mod item;
 pub mod lessons;
 pub mod lifecycle;

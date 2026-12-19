@@ -95,6 +95,32 @@ pub struct FactoryChanged {
     pub item_id: Option<String>,
 }
 
+/// Emitted when an `agentscope://item/<id>` link asks to show an item.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFactoryItem {
+    pub item_id: String,
+}
+
+/// The item id in an `agentscope://item/<id>` link (docs/FACTORY.md 9).
+/// Ids are ULIDs; anything else is ignored.
+pub fn item_from_link(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("agentscope://item/")?;
+    let id = rest.trim_end_matches('/');
+    let ok = !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric());
+    ok.then(|| id.to_string())
+}
+
+/// Shows the main window on the item a deep link names.
+pub fn open_link(app: &AppHandle, url: &str) {
+    let Some(item_id) = item_from_link(url) else {
+        tracing::debug!(%url, "ignored deep link");
+        return;
+    };
+    crate::show_main_window(app);
+    let _ = OpenFactoryItem { item_id }.emit(app);
+}
+
 /// Forwards the factory's progress to the UI.
 pub fn spawn_forwarder(app: AppHandle, factory: Arc<Factory>) {
     tauri::async_runtime::spawn(async move {
@@ -413,6 +439,7 @@ pub async fn factory_source_logins(app: AppHandle) -> SourceLoginsView {
         github_token: false,
         github_cli: false,
         jira: Vec::new(),
+        gitlab: Vec::new(),
     })
 }
 
@@ -455,9 +482,61 @@ pub fn factory_remove_jira_login(
     state.logins.remove_jira(&site)
 }
 
+/// Checks a GitLab token, then saves it for that server (token in the
+/// keychain). Returns who it signs in as.
+#[tauri::command]
+#[specta::specta]
+pub async fn factory_set_gitlab_login(
+    app: AppHandle,
+    server: String,
+    token: String,
+) -> Result<String, String> {
+    let logins = app.state::<FactoryState>().logins.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let who = factory_logins::test_gitlab(&UreqHttp::default(), &server, &token)?;
+        let saved = logins.set_gitlab(&server, &token)?;
+        tracing::info!(server = %saved, "gitlab login saved");
+        Ok(who)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn factory_remove_gitlab_login(
+    state: State<'_, FactoryState>,
+    server: String,
+) -> Result<(), String> {
+    state.logins.remove_gitlab(&server)
+}
+
+/// Opens a review, issue or Merge Flow link outside the app. Only web and
+/// Merge Flow links: nothing else a page could hand us.
+#[tauri::command]
+#[specta::specta]
+pub fn open_external(url: String) -> Result<(), String> {
+    let ok = url.starts_with("https://") || url.starts_with("mergeflow://");
+    if !ok {
+        return Err("Only https and Merge Flow links can be opened.".into());
+    }
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_links_name_items() {
+        assert_eq!(
+            item_from_link("agentscope://item/01JF8Z3K2M9Q7R/").as_deref(),
+            Some("01JF8Z3K2M9Q7R")
+        );
+        assert_eq!(item_from_link("agentscope://item/../etc"), None);
+        assert_eq!(item_from_link("agentscope://item/"), None);
+        assert_eq!(item_from_link("https://item/01JF"), None);
+    }
 
     #[test]
     fn repos_persist_and_must_be_git() {

@@ -103,12 +103,24 @@ export const commands = {
 	/**  Checks a Jira Cloud login, then saves it (token in the keychain). */
 	factorySetJiraLogin: (site: string, email: string, token: string) => typedError<string, string>(__TAURI_INVOKE("factory_set_jira_login", { site, email, token })),
 	factoryRemoveJiraLogin: (site: string) => typedError<null, string>(__TAURI_INVOKE("factory_remove_jira_login", { site })),
+	/**
+	 *  Checks a GitLab token, then saves it for that server (token in the
+	 *  keychain). Returns who it signs in as.
+	 */
+	factorySetGitlabLogin: (server: string, token: string) => typedError<string, string>(__TAURI_INVOKE("factory_set_gitlab_login", { server, token })),
+	factoryRemoveGitlabLogin: (server: string) => typedError<null, string>(__TAURI_INVOKE("factory_remove_gitlab_login", { server })),
+	/**
+	 *  Opens a review, issue or Merge Flow link outside the app. Only web and
+	 *  Merge Flow links: nothing else a page could hand us.
+	 */
+	openExternal: (url: string) => typedError<null, string>(__TAURI_INVOKE("open_external", { url })),
 };
 
 /** Events */
 export const events = {
 	factoryChanged: makeEvent<FactoryChanged_Serialize, FactoryChanged_Deserialize>("factory-changed"),
 	graphChanged: makeEvent<GraphChanged, GraphChanged>("graph-changed"),
+	openFactoryItem: makeEvent<OpenFactoryItem, OpenFactoryItem>("open-factory-item"),
 	openSession: makeEvent<OpenSession, OpenSession>("open-session"),
 	updateAvailable: makeEvent<UpdateAvailable, UpdateAvailable>("update-available"),
 };
@@ -843,6 +855,11 @@ export type LoopEvent_Serialize = { kind: "started"; session_id: string } |
 /**  The harness ended its turn. `ok` is false when it reported an error. */
 { kind: "finished"; ok: boolean; error: string | null };
 
+/**  Emitted when an `agentscope://item/<id>` link asks to show an item. */
+export type OpenFactoryItem = {
+	itemId: string,
+};
+
 /**  Emitted when the tray or a notification asks to show a session. */
 export type OpenSession = {
 	sessionId: string,
@@ -1168,6 +1185,8 @@ export type SourceLoginsView = {
 	/**  The `gh` CLI is signed in (used when no token is saved). */
 	githubCli: boolean,
 	jira: JiraSite[],
+	/**  GitLab servers with a saved token, like `gitlab.com`. */
+	gitlab: string[],
 };
 
 /**  What one source did in a sync. */

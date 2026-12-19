@@ -47,7 +47,7 @@ import {
   type SessionFilter,
 } from "./lib/filters";
 import { basename, harnessNames, needsUser, stateLabels } from "./lib/format";
-import { useFactoryStatus, useFactoryUpdates } from "./lib/factory";
+import { useFactoryStatus, useFactoryUpdates, useOpenItemRequests } from "./lib/factory";
 import { useTheme } from "./lib/theme";
 import { useNow } from "./lib/useNow";
 import { Approvals } from "./views/Approvals";
@@ -88,6 +88,11 @@ export function App() {
     [],
   );
   useOpenSessionRequests(openSession);
+  const openItem = useCallback(
+    (itemId: string) => setRoute({ section: "Factory", filter: "all", itemId }),
+    [],
+  );
+  useOpenItemRequests(openItem);
   const settings = useSettings();
   const go = (section: Section, filter: SessionFilter = "all") =>
     setRoute({ section, filter });

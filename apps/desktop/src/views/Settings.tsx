@@ -19,7 +19,14 @@ import {
   useTestPush,
   useUpdate,
 } from "../lib/api";
-import { useRemoveJiraLogin, useSetGithubToken, useSetJiraLogin, useSourceLogins } from "../lib/factory";
+import {
+  useRemoveGitlabLogin,
+  useRemoveJiraLogin,
+  useSetGithubToken,
+  useSetGitlabLogin,
+  useSetJiraLogin,
+  useSourceLogins,
+} from "../lib/factory";
 import { elapsed, harnessNames } from "../lib/format";
 import { useNow } from "../lib/useNow";
 import { isMac, modKey } from "../components/CommandPalette";
@@ -595,6 +602,10 @@ function WorkSourcesSection() {
   const [site, setSite] = useState("");
   const [email, setEmail] = useState("");
   const [jiraToken, setJiraToken] = useState("");
+  const setGitlab = useSetGitlabLogin();
+  const removeGitlab = useRemoveGitlabLogin();
+  const [server, setServer] = useState("gitlab.com");
+  const [gitlabToken, setGitlabToken] = useState("");
   const v = logins.data;
 
   const github = v?.githubToken
@@ -609,8 +620,9 @@ function WorkSourcesSection() {
       title="Factory work sources"
       description={
         <>
-          Logins the factory uses to read GitHub issues and Jira Cloud tickets for repos whose{" "}
-          <Code>factory.yml</Code> lists them. Tokens are kept in your system keychain and never reach an agent.
+          Logins the factory uses to read GitHub issues, GitLab issues and Jira Cloud tickets, and to open pull or merge
+          requests, for repos whose <Code>factory.yml</Code> lists them. Tokens are kept in your system keychain and never
+          reach an agent.
         </>
       }
     >
@@ -649,6 +661,56 @@ function WorkSourcesSection() {
           )}
         </form>
         {setGithub.isError && <p className="text-[11.5px] text-danger-text">{setGithub.error.message}</p>}
+      </div>
+
+      <div className="flex flex-col gap-3 border-b border-line-soft px-5 py-4">
+        <p className="text-[12.5px] font-semibold text-ink">GitLab</p>
+        {(v?.gitlab ?? []).map((g) => (
+          <div key={g} className="flex items-center gap-2 rounded-[9px] bg-surface-2 px-3 py-2">
+            <CircleCheck size={14} className="text-work-text" aria-hidden />
+            <p className="min-w-0 flex-1 truncate text-[12px] text-ink-2">
+              <b>{g}</b> token saved
+            </p>
+            <Button size="sm" variant="ghost" icon={Trash2} disabled={removeGitlab.isPending} onClick={() => removeGitlab.mutate(g)}>
+              Remove
+            </Button>
+          </div>
+        ))}
+        <form
+          className="grid grid-cols-[1fr_1.4fr_auto] gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setGitlab.mutate({ server, token: gitlabToken }, { onSuccess: () => setGitlabToken("") });
+          }}
+        >
+          <input aria-label="GitLab server" value={server} onChange={(e) => setServer(e.target.value)} placeholder="gitlab.com" className={field} />
+          <input
+            type="password"
+            aria-label="GitLab token"
+            autoComplete="off"
+            value={gitlabToken}
+            onChange={(e) => setGitlabToken(e.target.value)}
+            placeholder="glpat-…"
+            className={field}
+          />
+          <Button type="submit" size="sm" variant="primary" className="h-[32px]" disabled={!server || !gitlabToken || setGitlab.isPending}>
+            {setGitlab.isPending ? "Checking…" : "Connect"}
+          </Button>
+        </form>
+        <p className="text-[11.5px] text-muted">
+          For gitlab.com or your own GitLab server. Create a personal access token with the <Code>api</Code> scope under
+          Preferences, Access tokens. Merge requests the factory opens show up in Merge Flow like any other.
+        </p>
+        {setGitlab.isSuccess && (
+          <Notice tone="work" icon={CircleCheck}>
+            Connected as {setGitlab.data}.
+          </Notice>
+        )}
+        {setGitlab.isError && (
+          <Notice tone="danger" icon={CircleAlert}>
+            {setGitlab.error.message}
+          </Notice>
+        )}
       </div>
 
       <div className="flex flex-col gap-3 px-5 py-4">

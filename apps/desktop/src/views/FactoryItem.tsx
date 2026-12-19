@@ -11,6 +11,7 @@ import {
   GitPullRequest,
   GitBranch,
   MessageSquare,
+  MonitorCheck,
   Play,
   RotateCcw,
   Shield,
@@ -37,6 +38,8 @@ import {
 } from "../components/ui";
 import {
   isRunning,
+  openExternal,
+  reviewLink,
   itemRef,
   kindTones,
   sourceNames,
@@ -143,8 +146,10 @@ export function FactoryItem({
             {item.link && (
               <a
                 href={item.link}
-                target="_blank"
-                rel="noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternal(item.link!);
+                }}
                 className="inline-flex items-center gap-1 text-accent-text hover:underline"
               >
                 {item.source === "app" ? "Link" : `Open in ${sourceNames[item.source]}`} <ExternalLink size={11} aria-hidden />
@@ -508,7 +513,19 @@ function ReviewGate({ item }: { item: ItemDetail["item"] }) {
   const id = item.id;
   const decide = useDecide();
   const reopen = useOpenReview();
-  const pr = item.review_url?.match(/\/pull\/(\d+)/)?.[1];
+  const review = reviewLink(item.review_url);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const open = (url: string) => {
+    setOpenError(null);
+    openExternal(url).catch((e: Error) =>
+      setOpenError(
+        url.startsWith("mergeflow:")
+          ? "Merge Flow did not open. Is it installed, and new enough to open links?"
+          : e.message,
+      ),
+    );
+  };
+  const word = review?.kind === "mr" ? "merge request" : "pull request";
   const [note, setNote] = useState("");
   const send = (decision: DecisionKind) =>
     decide.mutate({
@@ -523,34 +540,45 @@ function ReviewGate({ item }: { item: ItemDetail["item"] }) {
       <div className="flex items-center gap-2">
         <Dot tone="warn" />
         <p className="text-[13px] font-bold text-ink">Ready for your review</p>
-        {item.review_url && (
-          <a
-            href={item.review_url}
-            target="_blank"
-            rel="noreferrer"
-            className="ml-auto inline-flex items-center gap-1 text-[12px] font-semibold text-accent-text hover:underline"
-          >
-            <GitPullRequest size={13} aria-hidden />
-            {pr ? `Pull request #${pr}` : "Pull request"}
-            <ExternalLink size={11} aria-hidden />
-          </a>
+        {item.review_url && review && (
+          <div className="ml-auto flex items-center gap-3">
+            {review.mergeflow && (
+              <Button size="sm" icon={MonitorCheck} onClick={() => open(review.mergeflow!)}>
+                Open in Merge Flow
+              </Button>
+            )}
+            <a
+              href={item.review_url}
+              onClick={(e) => {
+                e.preventDefault();
+                open(item.review_url!);
+              }}
+              className="inline-flex items-center gap-1 text-[12px] font-semibold text-accent-text hover:underline"
+            >
+              <GitPullRequest size={13} aria-hidden />
+              {review.label}
+              <ExternalLink size={11} aria-hidden />
+            </a>
+          </div>
         )}
       </div>
+      {openError && <p className="text-[11.5px] text-danger-text">{openError}</p>}
       {item.review_note && (
         <Notice tone="warn" icon={TriangleAlert}>
           <div className="flex items-start gap-3">
             <span className="flex-1">{item.review_note}</span>
             <Button size="sm" icon={GitPullRequest} disabled={reopen.isPending} onClick={() => reopen.mutate(id)}>
-              {reopen.isPending ? "Opening…" : "Open PR again"}
+              {reopen.isPending ? "Opening…" : "Try again"}
             </Button>
           </div>
           {reopen.isError && <p className="mt-1">{reopen.error.message}</p>}
         </Notice>
       )}
       <p className="text-[12px] text-muted">
-        Every check passed. Read the changes below, then approve (squash-merges
-        the pull request), ask for changes (the note goes into the next try and
-        onto the PR), or reject (closes the PR).
+        Every check passed. Read the changes below
+        {review?.mergeflow ? " or in Merge Flow" : ""}, then approve
+        (squash-merges the {word}), ask for changes (the note goes into the next
+        try and onto the {word}), or reject (closes the {word}).
       </p>
       <textarea
         rows={3}

@@ -371,7 +371,7 @@ fn without_github_the_item_says_why_and_approve_needs_you() {
         done.review_note
             .as_deref()
             .unwrap()
-            .contains("not on GitHub"),
+            .contains("no origin remote"),
         "{:?}",
         done.review_note
     );
@@ -390,4 +390,147 @@ fn without_github_the_item_says_why_and_approve_needs_you() {
         .as_deref()
         .unwrap()
         .contains("merge the branch yourself"));
+}
+
+/// One recorded call: method, URL, headers, body.
+type Call = (
+    String,
+    String,
+    Vec<(String, String)>,
+    Option<serde_json::Value>,
+);
+
+/// Fake GitLab: answers merge request calls, records every call.
+struct FakeGitlab {
+    calls: Mutex<Vec<Call>>,
+}
+
+impl agentscope_factory::sources::Http for FakeGitlab {
+    fn send(
+        &self,
+        m: &str,
+        url: &str,
+        h: &[(&str, String)],
+        b: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        self.calls.lock().unwrap().push((
+            m.into(),
+            url.into(),
+            h.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+            b.cloned(),
+        ));
+        use serde_json::json;
+        Ok(match (m, url) {
+            ("GET", u) if u.contains("/merge_requests?state=opened") => json!([]),
+            ("POST", u) if u.ends_with("/merge_requests") => json!({
+                "iid": 7,
+                "web_url": "https://gitlab.acme.com/team/billing/-/merge_requests/7"
+            }),
+            ("PUT", u) if u.ends_with("/merge_requests/7/merge") => json!({"state": "merged"}),
+            _ => json!({}),
+        })
+    }
+}
+
+#[test]
+fn on_gitlab_a_passing_loop_opens_a_merge_request_and_approve_merges_it() {
+    let _g = LOCK.lock().unwrap();
+    let r = repo(3);
+    let yml = r.path().join(".agentscope/factory.yml");
+    let mut cfg = std::fs::read_to_string(&yml).unwrap();
+    cfg.push_str("code_host:\n  type: gitlab\n  draft: true\n  labels: [factory, bot]\n");
+    std::fs::write(&yml, cfg).unwrap();
+    git(
+        r.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qam",
+            "gitlab",
+        ],
+    );
+    let remote = tempfile::tempdir().unwrap();
+    git(remote.path(), &["init", "-q", "--bare"]);
+    git(
+        r.path(),
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@gitlab.acme.com:team/billing.git",
+        ],
+    );
+    git(
+        r.path(),
+        &[
+            "config",
+            "remote.origin.pushurl",
+            &remote.path().to_string_lossy(),
+        ],
+    );
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path());
+    let data = tempfile::tempdir().unwrap();
+    let f = Factory::open(data.path()).unwrap();
+    let gl = std::sync::Arc::new(FakeGitlab {
+        calls: Mutex::new(Vec::new()),
+    });
+    f.set_http(gl.clone());
+    f.set_logins(std::sync::Arc::new(|| {
+        let mut l = agentscope_factory::sources::SourceLogins::default();
+        l.gitlab
+            .insert("gitlab.acme.com".into(), "glpat-test".into());
+        l
+    }));
+    let item = add(&f, r.path());
+
+    let done = f.run_blocking(Some(&item.id), None, |_| {}).unwrap();
+    assert_eq!(done.state, ItemState::InReview);
+    assert_eq!(
+        done.review_url.as_deref(),
+        Some("https://gitlab.acme.com/team/billing/-/merge_requests/7")
+    );
+    {
+        let calls = gl.calls.lock().unwrap();
+        let open = calls
+            .iter()
+            .find(|c| c.0 == "POST" && c.1.ends_with("/merge_requests"))
+            .unwrap();
+        assert_eq!(
+            open.1,
+            "https://gitlab.acme.com/api/v4/projects/team%2Fbilling/merge_requests"
+        );
+        assert!(open
+            .2
+            .iter()
+            .any(|(k, v)| k == "PRIVATE-TOKEN" && v == "glpat-test"));
+        let body = open.3.as_ref().unwrap();
+        assert_eq!(body["target_branch"], "main");
+        assert_eq!(body["labels"], "factory,bot");
+        assert!(body["title"].as_str().unwrap().starts_with("Draft: "));
+        assert!(body["description"]
+            .as_str()
+            .unwrap()
+            .contains("<!-- agentscope:factory v1 -->"));
+    }
+
+    let shipped = f
+        .decide(DecisionRequest {
+            item: item.id.clone(),
+            decision: DecisionKind::Approve,
+            note: None,
+            by: None,
+            requeue: false,
+        })
+        .unwrap();
+    assert_eq!(shipped.state, ItemState::Shipped);
+    let calls = gl.calls.lock().unwrap();
+    let merge = calls
+        .iter()
+        .find(|c| c.0 == "PUT" && c.1.ends_with("/merge_requests/7/merge"))
+        .unwrap();
+    assert_eq!(merge.3.as_ref().unwrap()["squash"], true);
 }

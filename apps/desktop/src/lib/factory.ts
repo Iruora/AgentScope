@@ -38,6 +38,16 @@ export function useFactoryUpdates() {
   }, [queryClient]);
 }
 
+/** Calls `open` with an item id when an `agentscope://item/<id>` link arrives. */
+export function useOpenItemRequests(open: (itemId: string) => void) {
+  useEffect(() => {
+    const unlisten = events.openFactoryItem.listen((e) => open(e.payload.itemId));
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, [open]);
+}
+
 export function useFactoryRepos() {
   return useQuery({
     queryKey: [...root, "repos"],
@@ -139,6 +149,12 @@ export const useSetJiraLogin = () =>
   );
 export const useRemoveJiraLogin = () =>
   useFactoryMutation((site: string) => unwrap(commands.factoryRemoveJiraLogin(site)));
+export const useSetGitlabLogin = () =>
+  useFactoryMutation((a: { server: string; token: string }) =>
+    unwrap(commands.factorySetGitlabLogin(a.server, a.token)),
+  );
+export const useRemoveGitlabLogin = () =>
+  useFactoryMutation((server: string) => unwrap(commands.factoryRemoveGitlabLogin(server)));
 export const useSetPaused = () =>
   useFactoryMutation((paused: boolean) =>
     unwrap(commands.factorySetPaused(paused)),
@@ -230,6 +246,51 @@ export function itemRef(item: FactoryItem): string {
     return n >= 0 ? item.source_ref.slice(n) : item.source_ref;
   }
   return item.source_ref;
+}
+
+/** A pull or merge request link, with its short label and Merge Flow link. */
+export interface ReviewLink {
+  kind: "pr" | "mr";
+  number: string;
+  /** "Pull request #12" or "Merge request !12". */
+  label: string;
+  /** "PR #12" or "MR !12", for cards. */
+  short: string;
+  /** `mergeflow://mr/<host>/<project>/<iid>` for GitLab merge requests. */
+  mergeflow: string | null;
+}
+
+export function reviewLink(url: string | null | undefined): ReviewLink | null {
+  if (!url) return null;
+  const mr = url.match(/^https?:\/\/([^/]+)\/(.+?)\/-\/merge_requests\/(\d+)/);
+  if (mr) {
+    const [, host, project, iid] = mr;
+    return {
+      kind: "mr",
+      number: iid,
+      label: `Merge request !${iid}`,
+      short: `MR !${iid}`,
+      mergeflow: `mergeflow://mr/${host}/${project}/${iid}`,
+    };
+  }
+  const n = url.match(/\/pull\/(\d+)/)?.[1] ?? "";
+  return {
+    kind: "pr",
+    number: n,
+    label: n ? `Pull request #${n}` : "Pull request",
+    short: n ? `PR #${n}` : "PR",
+    mergeflow: null,
+  };
+}
+
+/**
+ * Opens a web or Merge Flow link in the system browser or app. Links with
+ * target=_blank do nothing inside the app window, so every outside link
+ * goes through here.
+ */
+export async function openExternal(url: string): Promise<void> {
+  const r = await commands.openExternal(url);
+  if (r.status === "error") throw new Error(r.error);
 }
 
 export const sourceNames: Record<FactoryItem["source"], string> = {
