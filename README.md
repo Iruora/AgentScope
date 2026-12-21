@@ -55,7 +55,7 @@ Turn on **Answer approvals from AgentScope** for Claude Code or Codex in **Setti
 
 ### Software factory (preview)
 
-AgentScope 1.5 starts turning it into a software factory: a queue of work, agent loops that build and verify it, and a review gate where you decide. The `agentscope` command ships with the app as `agentscope-cli` (**Settings → Command line and MCP** shows where, and how to put it on your PATH as `agentscope`):
+AgentScope is becoming a software factory: a queue of work (added in the app, or from GitHub issues and Jira Cloud), agent loops that build and verify it, and a review gate where you decide. In the app, the **Factory** page shows the board; a passing loop opens its GitHub pull request or GitLab merge request, and **Approve and merge** merges it. The `agentscope` command ships with the app as `agentscope-cli` (**Settings → Command line and MCP** shows where, and how to put it on your PATH as `agentscope`):
 
 ```sh
 agentscope factory init                      # writes .agentscope/factory.yml; set verify.commands to your tests
