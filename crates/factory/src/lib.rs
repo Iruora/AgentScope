@@ -12,6 +12,7 @@ pub mod host;
 pub mod item;
 pub mod lessons;
 pub mod lifecycle;
+pub mod path_env;
 pub mod proc;
 pub mod review;
 pub mod run;

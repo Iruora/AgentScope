@@ -160,6 +160,11 @@ pub fn run() {
     use tracing_subscriber::util::SubscriberInitExt;
     use tracing_subscriber::Layer;
 
+    // Opened from the Finder, Dock or a desktop launcher, the app has a bare
+    // PATH and factory loops can't find claude, codex, gh or the checks'
+    // tools. This must run before any thread starts.
+    agentscope_factory::path_env::fix_process_path();
+
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer().with_filter(
@@ -175,6 +180,7 @@ pub fn run() {
                 .with_filter(tracing_subscriber::filter::LevelFilter::WARN),
         )
         .init();
+    tracing::debug!(path = %std::env::var("PATH").unwrap_or_default(), "PATH for factory loops");
 
     let builder = specta_builder();
     #[cfg(debug_assertions)]
