@@ -171,7 +171,10 @@ network is off. Codex gets the workspace-write sandbox. In both cases the
 post-act checks below are the real wall; the flags only stop most mistakes
 early. Each harness runs in its own process group so a time limit kills the
 whole tree. `AGENTSCOPE_CLAUDE_BIN` and `AGENTSCOPE_CODEX_BIN` override the
-binaries.
+binaries. An app opened from the macOS Finder or Dock (or a Linux launcher)
+gets a bare `PATH`, so at startup the desktop app reads `PATH` from the login
+shell and adds the usual install folders (`~/.local/bin`, Homebrew, npm, nvm,
+bun, cargo); the harness, git, gh and verify commands all use it.
 
 After the harness ends, the engine fails the try (without running verify) if it
 timed out or errored, if a changed file breaks `walls.edit` or `walls.deny`, if

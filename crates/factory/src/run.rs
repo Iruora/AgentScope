@@ -40,6 +40,31 @@ pub enum RunError {
         program: String,
         source: std::io::Error,
     },
+    #[error(
+        "could not find {program}. Check that `{program}` runs in a terminal, then restart \
+         AgentScope. Looked in: {path}"
+    )]
+    NotFound { program: String, path: String },
+    #[error("the loop's working folder is missing: {0}")]
+    NoWorkingFolder(String),
+}
+
+fn spawn_error(spec: &LaunchSpec, source: std::io::Error) -> RunError {
+    if source.kind() == std::io::ErrorKind::NotFound {
+        if !spec.cwd.is_dir() {
+            return RunError::NoWorkingFolder(spec.cwd.display().to_string());
+        }
+        if crate::path_env::find_on_path(&spec.program).is_none() {
+            return RunError::NotFound {
+                program: spec.program.clone(),
+                path: std::env::var("PATH").unwrap_or_default(),
+            };
+        }
+    }
+    RunError::Spawn {
+        program: spec.program.clone(),
+        source,
+    }
 }
 
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
@@ -60,10 +85,7 @@ pub fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|source| RunError::Spawn {
-            program: spec.program.clone(),
-            source,
-        })?;
+        .map_err(|source| spawn_error(spec, source))?;
 
     let mut stdin = child.stdin.take().expect("piped");
     let prompt = spec.stdin.clone();
@@ -156,4 +178,54 @@ pub fn run(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(program: &str, cwd: &std::path::Path) -> LaunchSpec {
+        LaunchSpec {
+            harness: Harness::ClaudeCode,
+            program: program.into(),
+            args: Vec::new(),
+            cwd: cwd.to_path_buf(),
+            stdin: String::new(),
+            last_message_file: None,
+            env: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_missing_harness_says_where_it_looked() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = run(
+            &spec("agentscope-no-such-harness", dir.path()),
+            Duration::from_secs(5),
+            None,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, RunError::NotFound { .. }), "{err}");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("could not find agentscope-no-such-harness"),
+            "{msg}"
+        );
+        assert!(msg.contains("Looked in:"), "{msg}");
+    }
+
+    #[test]
+    fn a_missing_worktree_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        let err = run(
+            &spec("agentscope-no-such-harness", &gone),
+            Duration::from_secs(5),
+            None,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, RunError::NoWorkingFolder(_)), "{err}");
+    }
 }
